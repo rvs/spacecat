@@ -2,6 +2,8 @@ package spacecat
 
 import (
 	"bytes"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"html"
 	"maps"
@@ -11,6 +13,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/aifoundry-org/spacecat/sharedb"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
@@ -45,6 +50,9 @@ var pageTagAfter = []*regexp.Regexp{
 // briefFile is the page's brief for whoever works on it: published with
 // the page, and never the page itself.
 const briefFile = "AGENTS.md"
+
+// noBrief is the warning for a page its Shelley published without a brief.
+const noBrief = "No AGENTS.md. Publish the page's brief beside it, for whoever works on the page next (the Shelley answering a comment thread starts from it): what the page is for, the key context, the decisions made and why, how to work on it, and what is out of scope."
 
 // entry picks the file a version opens with.
 func entry(names []string) string {
@@ -262,4 +270,48 @@ func carried(page []byte, local func(ref string) ([]byte, bool)) []byte {
 		end = len(out)
 	}
 	return []byte(out[:end] + strings.Join(last, "") + out[end:])
+}
+
+// handleBrief is an editor changing the page's brief: the next version is
+// the newest with only AGENTS.md changed.
+func (s *Server) handleBrief(w http.ResponseWriter, r *http.Request) error {
+	a, _, err := s.load(r, roleEdit)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Version int64  `json:"version"` // the one the editor read
+		Body    string `json:"body"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return errf(400, "bad_request", "%v", err)
+	}
+	ctx, v := r.Context(), viewerOf(r)
+	err = s.store.tx(ctx, func(q *sharedb.Queries, _ *sql.Tx) error {
+		latest, err := s.latest(ctx, a)
+		if err != nil {
+			return err
+		}
+		if latest.Number == 0 || req.Version != latest.Number {
+			return errf(409, "conflict", "The page is at version %d, by %s, and you edited version %d's brief. Read it again.", latest.Number, latest.Author, req.Version)
+		}
+		repo := s.store.repo(a)
+		files, err := repo.contents(ctx, latest.Commit)
+		if err != nil {
+			return err
+		}
+		files[briefFile] = []byte(req.Body)
+		commit, err := repo.propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, "Edited the brief", time.Now())
+		if err != nil {
+			return err
+		}
+		_, err = s.accept(ctx, q, &a, v, latest, commit)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.notify(artifactKey(a.ID))
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

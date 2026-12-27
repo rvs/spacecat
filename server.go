@@ -210,6 +210,7 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 	api("POST /api/a/{owner}/{slug}/draft/publish", s.handlePublishDraft)
 	api("DELETE /api/a/{owner}/{slug}/draft", s.handleDiscardDraft)
 	api("GET /api/a/{owner}/{slug}/files/{path...}", s.handleFile)
+	api("PUT /api/a/{owner}/{slug}/brief", s.handleBrief)
 	api("PUT /api/a/{owner}/{slug}/grants", s.handleSetGrant)
 	api("DELETE /api/a/{owner}/{slug}/grants/{principal}", s.handleDeleteGrant)
 	api("GET /api/a/{owner}/{slug}/comments", s.handleComments)
@@ -376,6 +377,7 @@ type artifactJSON struct {
 	Access      string          `json:"access"`
 	Role        string          `json:"role"`
 	Version     int64           `json:"version"`
+	Brief       bool            `json:"brief"` // the newest version has an AGENTS.md
 	Records     int64           `json:"records"`
 	Shared      bool            `json:"shared"` // with at least one named person
 	People      []string        `json:"people"` // the owner and those it is shared with
@@ -417,6 +419,13 @@ func (s *Server) describe(ctx context.Context, a sharedb.Artifact, role int) (ar
 		return out, err
 	}
 	out.Version = int64(len(vs))
+	if len(vs) > 0 {
+		names, err := repo.files(ctx, vs[len(vs)-1].Commit)
+		if err != nil {
+			return out, err
+		}
+		out.Brief = slices.Contains(names, briefFile)
+	}
 	if role >= roleEdit {
 		draft, err := repo.draft(ctx)
 		if err != nil {
@@ -688,6 +697,9 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 	if len(req.Files) > 0 {
 		site, _ := parseBase(a.Base)
 		d.Warnings = lint(served(view, site), given)
+		if _, ok := req.Files[briefFile]; !ok && v.Agent && req.ConversationID != "" {
+			d.Warnings = append(d.Warnings, noBrief)
+		}
 	}
 	writeJSON(w, 200, d)
 	return nil

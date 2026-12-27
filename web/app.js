@@ -296,6 +296,7 @@ function renderBar() {
       "aria-label": "Argue a case from this report", onclick: argueDialog }, "📣", h("span", { class: "wide" }, " Argue a case")),
     a.listening && h("span", { class: "chip wide", title: "Mention @shelley in a comment and the conversation that made this page will get it." }, "🐚 @shelley listens"),
     h("span", { class: "spacer" }),
+    a.version > 0 && (a.brief || canEdit()) && h("button", { class: "chip", title: "The page's brief", onclick: briefDialog }, "📋", h("span", { class: "wide" }, a.brief ? " Brief" : " Add a brief")),
     a.version > 0 && h("button", { class: "chip wide", title: "Version history", onclick: versionsMenu }, S.viewing === "draft" ? "draft" : "v" + (S.viewing || a.version)),
     a.records > 0 && h("button", { class: "chip", title: "What readers saved through this page", onclick: recordsDialog }, "📥 ", a.records, h("span", { class: "wide" }, a.records === 1 ? " answer" : " answers")),
     h("button", { class: "icon", title: "Comments", "aria-label": `Comments, ${n} open`, onclick: () => { S.rail = !S.rail; render(); } },
@@ -386,6 +387,32 @@ function confirmDelete() {
       h("button", { class: "btn", onclick: closePop }, "Cancel"),
       h("button", { class: "btn danger", onclick: () => api("DELETE", S.path).then(() => { location.href = "/"; }, fail) }, "Delete")),
   ), barEl.querySelector(".btn.primary"));
+}
+
+// The brief, AGENTS.md: what whoever works on the page next starts from.
+// Editors change it in place, as a new version.
+async function briefDialog(e) {
+  const anchor = e.currentTarget;
+  const version = S.art.version;
+  let body = "";
+  if (S.art.brief) {
+    const res = await fetch(`/api${S.path}/files/AGENTS.md?version=${version}`);
+    if (!res.ok) return fail(new Error((await res.json()).error));
+    body = await res.text();
+  }
+  const text = h("textarea", { rows: 18, spellcheck: false, readOnly: !canEdit(), "aria-label": "The page's brief",
+    placeholder: "What the page is for, its sources, the decisions made and why, how to work on it, what is out of scope." });
+  text.value = body;
+  const save = () => api("PUT", S.path + "/brief", { version, body: text.value })
+    .then(() => { closePop(); toast(`Brief saved as v${version + 1}`); refresh(); }, fail);
+  openPop(h("div", { class: "pop wide-pop brief" },
+    h("h2", null, "Brief"),
+    h("p", { class: "sub" }, "AGENTS.md: whoever works on this page next, and the Shelley that answers a comment, starts from it. Readers never open it as the page."),
+    text,
+    canEdit() && h("div", { class: "row" }, h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: closePop }, "Cancel"),
+      h("button", { class: "btn primary", onclick: save }, "Save as v" + (version + 1))),
+  ), anchor);
 }
 
 // --- sharing ---
