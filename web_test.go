@@ -837,3 +837,52 @@ func TestViewerFollowsLinks(t *testing.T) {
 		}
 	}
 }
+
+// The brief is a place of its own: everyone who reads the page can open
+// it from the bar, and editors change it there.
+func TestViewerBrief(t *testing.T) {
+	w := newWorld(t)
+	w.publish("ann", publishRequest{Slug: "plan", Title: "The plan", Files: map[string][]byte{
+		"plan.html": []byte(block("Ship it on Friday.")), "AGENTS.md": []byte("# Brief\n\nKeep it short."),
+	}})
+	w.publish("ann", publishRequest{Slug: "bare", Files: onePage(block("No brief."))})
+	for _, p := range []string{"plan", "bare"} {
+		w.call("ann", "PUT", "/api/a/ann/"+p+"/grants", map[string]string{"principal": "bob", "role": "view"}, nil)
+		w.call("ann", "PUT", "/api/a/ann/"+p+"/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	}
+
+	b := openTab(t, w, "bob")
+	b.open("/@ann/bare")
+	b.framed()
+	b.until(`!document.querySelector('button[title="The page\'s brief"]')`)
+	b.open("/@ann/plan")
+	b.click(`button[title="The page's brief"]`)
+	b.until(`document.querySelector(".brief textarea")?.value.includes("Keep it short.")`)
+	b.until(`document.querySelector(".brief textarea").readOnly && !document.querySelector(".brief .btn.primary")`)
+
+	c := openTab(t, w, "cat")
+	c.open("/@ann/plan")
+	c.click(`button[title="The page's brief"]`)
+	c.until(`document.querySelector(".brief textarea")?.value.includes("Keep it short.")`)
+	c.typeIn(".brief textarea", " And to the point.")
+	c.click(".brief .btn.primary")
+	c.sees("Brief saved as v2")
+	var vs []versionJSON
+	w.call("ann", "GET", "/api/a/ann/plan/versions", nil, &vs)
+	if len(vs) != 2 || vs[0].Message != "Edited the brief" || vs[0].Author != "cat" {
+		t.Fatalf("versions: %+v", vs)
+	}
+	rec := httptest.NewRecorder()
+	w.srv.Handler(false, func(*http.Request) (Viewer, error) { return Viewer{Name: "ann"}, nil }).
+		ServeHTTP(rec, httptest.NewRequest("GET", "/api/a/ann/plan/files/AGENTS.md?version=2", nil))
+	if got := rec.Body.String(); got != "# Brief\n\nKeep it short. And to the point." {
+		t.Fatalf("the brief: %q", got)
+	}
+
+	// An editor may give a page its first brief.
+	c.open("/@ann/bare")
+	c.click(`button[title="The page's brief"]`)
+	c.typeIn(".brief textarea", "# Brief")
+	c.click(".brief .btn.primary")
+	c.sees("Brief saved as v2")
+}

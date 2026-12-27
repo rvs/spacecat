@@ -1271,4 +1271,49 @@ func TestBrief(t *testing.T) {
 	if body := get("/c/@ann/doc/1/AGENTS.md"); !strings.Contains(body, "Why this page exists.") {
 		t.Errorf("brief: %s", body)
 	}
+
+	// A Shelley publishing from its conversation is told to keep a brief.
+	brief := func(a artifactJSON) bool {
+		return slices.ContainsFunc(a.Warnings, func(w string) bool { return strings.Contains(w, "AGENTS.md") })
+	}
+	if a, _ := w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: map[string][]byte{"plan.html": []byte("<p>v2</p>")}}); !brief(a) {
+		t.Errorf("no word of the brief: %v", a.Warnings)
+	}
+	if a, _ := w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: map[string][]byte{"plan.html": []byte("<p>v3</p>"), "AGENTS.md": []byte("# Brief")}}); brief(a) {
+		t.Errorf("warned with a brief: %v", a.Warnings)
+	}
+	if a, _ := w.publish("ann", publishRequest{Slug: "other", Files: onePage("<p>x</p>")}); brief(a) {
+		t.Errorf("warned with no conversation: %v", a.Warnings)
+	}
+
+	// The page says it has a brief, and editors edit it in place: a new
+	// version with the page as it was.
+	var page artifactJSON
+	if w.call("ann", "GET", "/api/a/ann/other", nil, &page); page.Brief {
+		t.Error("a page with no brief has one")
+	}
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "bob", "role": "view"}, nil)
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	if w.call("bob", "GET", "/api/a/ann/doc", nil, &page); !page.Brief || page.Version != 3 {
+		t.Fatalf("page: %+v", page)
+	}
+	edit := func(user string, version int64, body string) int {
+		return w.do(Viewer{Name: user}, false, nil, "PUT", "/api/a/ann/doc/brief", map[string]any{"version": version, "body": body}, nil).StatusCode
+	}
+	if got := edit("bob", 3, "# Mine"); got != 403 {
+		t.Errorf("a viewer edited the brief: %d", got)
+	}
+	if got := edit("cat", 2, "# Old"); got != 409 {
+		t.Errorf("edited the brief over a version not read: %d", got)
+	}
+	if got := edit("cat", 3, "# Brief\n\nNow with scope."); got != 204 {
+		t.Fatalf("edit: %d", got)
+	}
+	var vs []versionJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); len(vs) != 4 || vs[0].Author != "cat" || vs[0].Message != "Edited the brief" || !slices.Equal(vs[0].Files, []string{"AGENTS.md", "plan.html"}) {
+		t.Fatalf("versions: %+v", vs[0])
+	}
+	if body := get("/c/@ann/doc/4/AGENTS.md") + get("/c/@ann/doc/4/"); !strings.Contains(body, "Now with scope.") || !strings.Contains(body, "v3") {
+		t.Errorf("version 4: %s", body)
+	}
 }
