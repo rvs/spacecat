@@ -590,10 +590,8 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 			return errf(400, "bad_request", "Bad file path %q: use relative paths inside the page's folder.", p)
 		}
 	}
-	if req.Base != "" {
-		if err := rebase(req.Files, req.Base); err != nil {
-			return errf(400, "bad_request", "%v", err)
-		}
+	if _, err := parseBase(req.Base); err != nil {
+		return err
 	}
 	given := req.Description
 	if given == "" && len(req.Files) > 0 {
@@ -617,6 +615,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 			a, err = q.CreateArtifact(ctx, sharedb.CreateArtifactParams{
 				Owner: req.Owner, Slug: req.Slug, Title: req.Title, Description: req.Description, ConversationID: req.ConversationID,
 			})
+			a.Base = req.Base
 			if err != nil {
 				return err
 			}
@@ -638,6 +637,9 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 			}
 			if req.Description != "" {
 				a.Description = req.Description
+			}
+			if req.Base != "" {
+				a.Base = req.Base
 			}
 			// The conversation that listens for @shelley stays with the owner's side.
 			if req.ConversationID != "" && a.Owner == v.Name {
@@ -663,7 +665,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description}, v, req.Message, time.Now())
+		commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, time.Now())
 		if err != nil {
 			return err
 		}
@@ -680,7 +682,8 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 	}
 	d.Grants = nil
 	if len(req.Files) > 0 {
-		d.Warnings = lint(req.Files, given)
+		site, _ := parseBase(a.Base)
+		d.Warnings = lint(served(req.Files, site), given)
 	}
 	writeJSON(w, 200, d)
 	return nil
@@ -689,7 +692,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 func updateParams(a sharedb.Artifact) sharedb.UpdateArtifactParams {
 	return sharedb.UpdateArtifactParams{
 		Title: a.Title, Description: a.Description, Access: a.Access,
-		ConversationID: a.ConversationID, Status: a.Status, ID: a.ID,
+		ConversationID: a.ConversationID, Status: a.Status, Base: a.Base, ID: a.ID,
 	}
 }
 

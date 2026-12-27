@@ -219,7 +219,10 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 		if m, err = rp.checkPush(ctx, c.new, latest.Commit, v); err != nil {
 			return err
 		}
-		a.Title, a.Description = m.Title, m.Description
+		if _, err := parseBase(m.Base); err != nil {
+			return err
+		}
+		a.Title, a.Description, a.Base = m.Title, m.Description, m.Base
 		n, err = s.accept(ctx, q, a, v, latest, c.new)
 		return err
 	})
@@ -227,7 +230,8 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 		return 0, nil, err
 	}
 	files, err := rp.contents(ctx, c.new)
-	return n, lint(files, m.Description), err
+	site, _ := parseBase(m.Base)
+	return n, lint(served(files, site), m.Description), err
 }
 
 // readPkt reads one pkt-line; "" is a flush.

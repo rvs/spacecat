@@ -117,6 +117,17 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) error {
 		w.Write(carried(out.Bytes(), local))
 	case ".html", ".htm":
 		h.Set("Content-Type", "text/html; charset=utf-8")
+		m, err := repo.meta(r.Context(), v.Commit)
+		if err != nil {
+			return err
+		}
+		if site, _ := parseBase(m.Base); site != nil {
+			names, err := repo.files(r.Context(), v.Commit)
+			if err != nil {
+				return err
+			}
+			data = rebase(data, p, func(n string) bool { return slices.Contains(names, n) }, site)
+		}
 		// The page script gives the page window.share and must run before
 		// the page's own; the anchor script draws comment markers and
 		// reports clicks and selections to the viewer around the frame.

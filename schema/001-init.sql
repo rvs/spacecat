@@ -22,6 +22,9 @@ CREATE TABLE artifacts (
     access TEXT NOT NULL DEFAULT 'restricted',
     -- The Shelley conversation that published it; mentions of @shelley go there.
     conversation_id TEXT NOT NULL DEFAULT '',
+    -- The site the page was cut from: served, links starting with / that no
+    -- published file answers point there. Each version's .share.json has it too.
+    base TEXT NOT NULL DEFAULT '',
     -- What the agent says it is doing, as JSON; empty when idle.
     status TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

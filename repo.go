@@ -27,6 +27,7 @@ const metaFile = ".share.json"
 type meta struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	Base        string `json:"base,omitempty"`
 }
 
 // version is one commit on a page's main branch.
