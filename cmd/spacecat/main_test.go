@@ -137,3 +137,29 @@ func TestTailnetIdentity(t *testing.T) {
 		}
 	}
 }
+
+// With no -base-url, the first -dev door is the address browsers use, so
+// links and clones lead somewhere; an unspecified host is localhost.
+func TestServeDevBase(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "s.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc, err := start(ctx, config{dir: filepath.Join(dir, "state"), socket: socket, dev: []string{"0.0.0.0:0=ann"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := spacecat.Run(ctx, client.Dial(socket), []string{"whoami"}, nil, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := strings.Cut(svc.dev[0], "]:")
+	if port == "" {
+		_, port, _ = strings.Cut(svc.dev[0], ":")
+	}
+	if want := "browsers: http://localhost:" + port + "\n"; !strings.HasSuffix(out.String(), want) {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+	cancel()
+	svc.wait()
+}
