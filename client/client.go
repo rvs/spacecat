@@ -115,14 +115,17 @@ type Mention struct {
 	Owner          string `json:"owner"`
 	Slug           string `json:"slug"`
 	Title          string `json:"title"`
-	ConversationID string `json:"conversation_id"`
-	Author         string `json:"author"`
-	Agent          bool   `json:"agent"`
-	Block          string `json:"block,omitempty"`
-	BlockText      string `json:"block_text,omitempty"`
-	Quote          string `json:"quote,omitempty"`
-	Body           string `json:"body"`
-	URL            string `json:"url"`
+	ConversationID string `json:"conversation_id"` // the page's
+	// ThreadConversationID is the conversation the thread is bound to, if
+	// any; the comment is for it, not the page's.
+	ThreadConversationID string `json:"thread_conversation_id,omitempty"`
+	Author               string `json:"author"`
+	Agent                bool   `json:"agent"`
+	Block                string `json:"block,omitempty"`
+	BlockText            string `json:"block_text,omitempty"`
+	Quote                string `json:"quote,omitempty"`
+	Body                 string `json:"body"`
+	URL                  string `json:"url"`
 }
 
 // Text is the comment as its conversation should read it: what was said and

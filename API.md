@@ -65,7 +65,8 @@ page's own agent never has its own comments handed back to it.
 - A page is `{owner}/{slug}`. Roles, lowest first: `view`, `edit`, `owner`.
 - `SHELLEY_CONVERSATION_ID` in the environment of `spacecat publish`
   becomes the page's `conversation_id`: the conversation that hears comments
-  meant for the page's agent.
+  meant for the page's agent. A conversation bound to one of the page's
+  threads does not become it.
 
 ## Objects
 
@@ -86,7 +87,11 @@ ended), `failed` (why it could not answer), `research` (needs finding out by
 the conversation behind the page), `handed` (and that conversation was asked).
 
 **Mention** (inbox): `id`, `thread_id`, `owner`, `slug`, `title`, `url`,
-`conversation_id`, `author`, `agent`, `block`, `block_text`, `quote`, `body`.
+`conversation_id` (the page's), `thread_conversation_id` (the conversation
+the thread is bound to, if any: the mention is for it), `author`, `agent`,
+`block`, `block_text`, `quote`, `body`. A comment's conversation is its
+thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
+`done` all go by it.
 
 **Notice**: `id`, `kind` (`comment` | `reply` | `mention` | `failed` |
 `shared` | `record`), `actor`, `agent`, `owner`, `slug`, `title`, `body`,
@@ -193,6 +198,7 @@ reaches none of it. Errors on these routes are plain text, which git shows.
 | `POST /api/a/{owner}/{slug}/comments/{id}/reactions` | view | `emoji`: toggles the caller's reaction |
 | `POST /api/a/{owner}/{slug}/comments/{id}/ask` | owner | Pass a viewer's comment on to the page's agent |
 | `POST /api/a/{owner}/{slug}/comments/{id}/retry` | owner, a person | Hand a failed comment to the agent again |
+| `POST /api/a/{owner}/{slug}/comments/{id}/conversation` | owner's agent | `conversation_id`: the conversation that works on this thread; its comments go there from now on. Once per thread (409 `conflict` for another id); a reply is 400 |
 | `POST /api/a/{owner}/{slug}/comments/{id}/handed` | owner | A research need was sent to the conversation |
 
 ### An agent's inbox

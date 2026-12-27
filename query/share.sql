@@ -92,17 +92,18 @@ DELETE FROM reactions WHERE comment_id = ? AND author = ? AND emoji = ?;
 
 -- name: ListMentions :many
 -- Comments that ask the owner's Shelley for something and were not taken yet.
-SELECT c.*, a.owner, a.slug, a.title, a.conversation_id
-FROM comments c JOIN artifacts a ON a.id = c.artifact_id
-WHERE a.owner = ? AND a.conversation_id != '' AND c.asked AND NOT c.delivered
+SELECT c.*, a.owner, a.slug, a.title, a.conversation_id AS page_conversation_id, t.conversation_id AS thread_conversation_id
+FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+WHERE a.owner = ? AND (a.conversation_id != '' OR t.conversation_id != '') AND c.asked AND NOT c.delivered
 ORDER BY c.id;
 
 -- name: ListWaitingConversations :many
 -- Conversations that were handed a comment and have not said how it went.
-SELECT DISTINCT a.conversation_id
-FROM comments c JOIN artifacts a ON a.id = c.artifact_id
+-- A comment's conversation is its thread's, if bound, or else its page's.
+SELECT DISTINCT CAST(IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) AS TEXT) AS conversation_id
+FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
 WHERE a.owner = ? AND c.asked AND c.delivered AND NOT c.answered AND c.failed = ''
-ORDER BY a.conversation_id;
+ORDER BY 1;
 
 -- name: MarkDelivered :exec
 UPDATE comments SET delivered = TRUE
@@ -190,15 +191,17 @@ UPDATE comments SET answered = TRUE, failed = '' WHERE asked AND (comments.id = 
 -- What an earlier turn failed on was not part of this one.
 UPDATE comments SET answered = TRUE
 WHERE asked AND delivered AND NOT answered AND failed = ''
-  AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = ? AND a.conversation_id = ?);
+  AND id IN (SELECT c.id FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+    WHERE a.owner = sqlc.arg(owner) AND IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) = sqlc.arg(conversation_id));
 
 -- name: MarkConversationFailed :many
 -- The conversation's turn broke off: what it had been given is not dealt with.
 UPDATE comments SET failed = sqlc.arg(failed)
 WHERE asked AND delivered AND NOT answered AND failed = ''
   AND (comments.id = sqlc.arg(id) OR sqlc.arg(id) = 0)
-  AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = sqlc.arg(owner)
-    AND (a.conversation_id = sqlc.arg(conversation_id) OR sqlc.arg(conversation_id) = ''))
+  AND comments.id IN (SELECT c.id FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+    WHERE a.owner = sqlc.arg(owner)
+    AND (IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) = sqlc.arg(conversation_id) OR sqlc.arg(conversation_id) = ''))
 RETURNING *;
 
 -- name: RetryComment :exec
@@ -208,4 +211,13 @@ UPDATE comments SET delivered = FALSE, failed = '' WHERE id = ?;
 UPDATE comments SET handed = TRUE WHERE id = ?;
 
 -- name: ListConversationArtifacts :many
-SELECT id FROM artifacts WHERE owner = ? AND conversation_id = ?;
+-- The pages the conversation works on, or on a thread of.
+SELECT a.id FROM artifacts a WHERE a.owner = sqlc.arg(owner) AND (a.conversation_id = sqlc.arg(conversation_id)
+  OR a.id IN (SELECT t.artifact_id FROM comments t WHERE t.conversation_id = sqlc.arg(conversation_id)));
+
+-- name: SetThreadConversation :exec
+UPDATE comments SET conversation_id = ? WHERE id = ?;
+
+-- name: IsThreadConversation :one
+-- Whether the conversation works on one of the page's threads.
+SELECT EXISTS (SELECT 1 FROM comments WHERE artifact_id = ? AND conversation_id = ? AND parent_id IS NULL);

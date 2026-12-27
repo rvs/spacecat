@@ -23,24 +23,25 @@ type Artifact struct {
 }
 
 type Comment struct {
-	ID         int64     `json:"id"`
-	ArtifactID int64     `json:"artifact_id"`
-	ParentID   *int64    `json:"parent_id"`
-	Author     string    `json:"author"`
-	Agent      bool      `json:"agent"`
-	Version    int64     `json:"version"`
-	Block      string    `json:"block"`
-	BlockText  string    `json:"block_text"`
-	Quote      string    `json:"quote"`
-	Body       string    `json:"body"`
-	Resolved   bool      `json:"resolved"`
-	Asked      bool      `json:"asked"`
-	Delivered  bool      `json:"delivered"`
-	CreatedAt  time.Time `json:"created_at"`
-	Answered   bool      `json:"answered"`
-	Research   bool      `json:"research"`
-	Failed     string    `json:"failed"`
-	Handed     bool      `json:"handed"`
+	ID             int64     `json:"id"`
+	ArtifactID     int64     `json:"artifact_id"`
+	ParentID       *int64    `json:"parent_id"`
+	Author         string    `json:"author"`
+	Agent          bool      `json:"agent"`
+	Version        int64     `json:"version"`
+	Block          string    `json:"block"`
+	BlockText      string    `json:"block_text"`
+	Quote          string    `json:"quote"`
+	Body           string    `json:"body"`
+	Resolved       bool      `json:"resolved"`
+	Asked          bool      `json:"asked"`
+	Delivered      bool      `json:"delivered"`
+	CreatedAt      time.Time `json:"created_at"`
+	Answered       bool      `json:"answered"`
+	Research       bool      `json:"research"`
+	Failed         string    `json:"failed"`
+	Handed         bool      `json:"handed"`
+	ConversationID string    `json:"conversation_id"`
 }
 
 type Grant struct {
