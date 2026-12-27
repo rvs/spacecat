@@ -210,6 +210,7 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 	api("POST /api/a/{owner}/{slug}/comments/{id}/reactions", s.handleReact)
 	api("POST /api/a/{owner}/{slug}/comments/{id}/ask", s.handleAsk)
 	api("POST /api/a/{owner}/{slug}/comments/{id}/retry", s.handleRetry)
+	api("POST /api/a/{owner}/{slug}/comments/{id}/conversation", s.handleBindThread)
 	api("POST /api/a/{owner}/{slug}/comments/{id}/handed", s.handleHanded)
 	api("GET /api/a/{owner}/{slug}/records", s.handleRecords)
 	api("POST /api/a/{owner}/{slug}/records", s.handleCreateRecord)
@@ -644,9 +645,16 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 			if req.Base != "" {
 				a.Base = req.Base
 			}
-			// The conversation that listens for @shelley stays with the owner's side.
+			// The conversation that listens for @shelley stays with the owner's
+			// side, and is never one working on a thread of the page.
 			if req.ConversationID != "" && a.Owner == v.Name {
-				a.ConversationID = req.ConversationID
+				thread, err := q.IsThreadConversation(ctx, sharedb.IsThreadConversationParams{ArtifactID: a.ID, ConversationID: req.ConversationID})
+				if err != nil {
+					return err
+				}
+				if thread == 0 {
+					a.ConversationID = req.ConversationID
+				}
 			}
 		}
 		if len(req.Files) == 0 {

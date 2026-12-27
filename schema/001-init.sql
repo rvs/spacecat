@@ -67,7 +67,10 @@ CREATE TABLE comments (
     -- failed: why the page's Shelley could not answer a comment it was given.
     failed TEXT NOT NULL DEFAULT '',
     -- handed: this research need was sent to the conversation behind the page.
-    handed BOOLEAN NOT NULL DEFAULT FALSE
+    handed BOOLEAN NOT NULL DEFAULT FALSE,
+    -- On a thread's first comment: the Shelley conversation that works on
+    -- the thread. Empty: the page's conversation does.
+    conversation_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX comments_artifact ON comments(artifact_id);
 

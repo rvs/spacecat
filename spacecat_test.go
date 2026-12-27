@@ -1317,3 +1317,105 @@ func TestBrief(t *testing.T) {
 		t.Errorf("version 4: %s", body)
 	}
 }
+
+// A thread can have a conversation of its own: once the owner's Shelley
+// binds it, the thread's later comments go there and not to the page's,
+// and that conversation is waited on for them.
+func TestThreadConversations(t *testing.T) {
+	w := newWorld(t)
+	w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: onePage("<p>one</p>")})
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	say := func(parent int64, body string) (c commentJSON) {
+		req := map[string]any{"body": body}
+		if parent != 0 {
+			req["parent_id"] = parent
+		}
+		w.do(Viewer{Name: "cat"}, true, same, "POST", "/api/a/ann/doc/comments", req, &c)
+		return c
+	}
+	inbox := func() (out []client.Mention) {
+		w.call("ann", "GET", "/api/inbox", nil, &out)
+		return out
+	}
+	bind := func(user string, thread int64, conv string) int {
+		return w.call(user, "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/conversation", thread), map[string]string{"conversation_id": conv}, nil).StatusCode
+	}
+
+	t1, t2 := say(0, "@shelley add a title"), say(0, "@shelley and a footer")
+	if got := inbox(); len(got) != 2 || got[0].ConversationID != "cO" || got[0].ThreadConversationID != "" {
+		t.Fatalf("before binding: %+v", got)
+	}
+	if got := bind("ann", t1.ID, "cT1"); got != 204 {
+		t.Fatalf("bind: %d", got)
+	}
+	for _, c := range []struct {
+		user   string
+		thread int64
+		conv   string
+		want   int
+	}{{"ann", t1.ID, "cT1", 204}, {"ann", t1.ID, "cX", 409}, {"cat", t2.ID, "cX", 403}, {"ann", t2.ID, "", 400}, {"ann", 999, "cX", 404}} {
+		if got := bind(c.user, c.thread, c.conv); got != c.want {
+			t.Errorf("%s binds %d to %q: %d, want %d", c.user, c.thread, c.conv, got, c.want)
+		}
+	}
+	for _, m := range inbox() {
+		w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": m.ID}, nil)
+	}
+	r := say(t1.ID, "@shelley bigger")
+	if got := inbox(); len(got) != 1 || got[0].ID != r.ID || got[0].ThreadID != t1.ID || got[0].ConversationID != "cO" || got[0].ThreadConversationID != "cT1" {
+		t.Fatalf("a reply in the bound thread: %+v", got)
+	}
+	if res := bind("ann", r.ID, "cY"); res != 400 {
+		t.Errorf("bound a reply: %d", res)
+	}
+	var only []client.Mention
+	if w.call("ann", "GET", "/api/inbox?conversation=cT1", nil, &only); len(only) != 1 {
+		t.Fatalf("the thread's conversation listening for its own: %+v", only)
+	}
+	if w.call("ann", "GET", "/api/inbox?conversation=cO", nil, &only); len(only) != 0 {
+		t.Fatalf("the page's conversation got the thread's: %+v", only)
+	}
+	w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": r.ID}, nil)
+	var waiting []string
+	if w.call("ann", "GET", "/api/inbox/waiting", nil, &waiting); !slices.Equal(waiting, []string{"cO", "cT1"}) {
+		t.Fatalf("waiting: %v", waiting)
+	}
+
+	// The end of a turn settles what that conversation was given, and only that.
+	answered := func() (got []bool) {
+		var cs []commentJSON
+		w.call("ann", "GET", "/api/a/ann/doc/comments", nil, &cs)
+		for _, c := range cs {
+			got = append(got, c.Answered)
+			for _, r := range c.Replies {
+				got = append(got, r.Answered)
+			}
+		}
+		return got
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cO"}, nil)
+	if got := answered(); !slices.Equal(got, []bool{false, false, true}) {
+		t.Fatalf("after cO's turn (t1, its reply, t2): %v", got)
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cT1", "error": "out of credits"}, nil)
+	var cs []commentJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/comments", nil, &cs); cs[0].Failed != "out of credits" || cs[0].Replies[0].Failed != "out of credits" || cs[1].Failed != "" {
+		t.Fatalf("cT1's failure: %+v", cs)
+	}
+	for _, id := range []int64{t1.ID, r.ID} {
+		w.do(Viewer{Name: "ann"}, true, same, "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/retry", id), nil, nil)
+		w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": id}, nil)
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cT1"}, nil)
+	if got := answered(); !slices.Equal(got, []bool{true, true, true}) {
+		t.Fatalf("after cT1's turn: %v", got)
+	}
+
+	// The thread's conversation publishing the page does not take it over.
+	w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cT1", Files: onePage("<p>two</p>")})
+	t3 := say(0, "@shelley and a date")
+	if got := inbox(); len(got) != 1 || got[0].ID != t3.ID || got[0].ConversationID != "cO" {
+		t.Fatalf("after cT1 published: %+v", got)
+	}
+}
