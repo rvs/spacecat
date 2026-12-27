@@ -48,7 +48,7 @@ func main() {
 	fs.StringVar(&cfg.dir, "dir", "", "state directory (required)")
 	fs.StringVar(&cfg.socket, "socket", client.DefaultSocket, "Unix socket the agents of this host talk to")
 	fs.BoolVar(&cfg.tailnet, "tailnet", false, "serve browsers on the tailnet, as node spacecat-<host>")
-	fs.StringVar(&cfg.baseURL, "base-url", "", "address browsers use, when not on the tailnet")
+	fs.StringVar(&cfg.baseURL, "base-url", "", "address browsers use, when not on the tailnet (default: the first -dev door)")
 	fs.Var((*devFlags)(&cfg.dev), "dev", "ADDR=USER: serve browsers on ADDR without TLS, every request acting as USER (testing only; repeatable)")
 	fs.Parse(os.Args[2:])
 	if cfg.dir == "" {
@@ -125,13 +125,18 @@ func start(ctx context.Context, cfg config) (_ *service, err error) {
 		}
 		doors = append(doors, ln)
 		svc.dev = append(svc.dev, ln.Addr().String())
+		host, port, _ := net.SplitHostPort(ln.Addr().String())
+		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+			host = "localhost"
+		}
+		local := "http://" + net.JoinHostPort(host, port)
+		if cfg.baseURL == "" && !cfg.tailnet {
+			// Browsers need an address; this door is one.
+			cfg.baseURL = local
+			base.Store(&cfg.baseURL)
+		}
 		if srv.GitBase == nil {
 			// Programs here reach this door, whatever browsers go through.
-			host, port, _ := net.SplitHostPort(ln.Addr().String())
-			if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
-				host = "localhost"
-			}
-			local := "http://" + net.JoinHostPort(host, port)
 			srv.GitBase = func() string { return local }
 		}
 		h := srv.Handler(true, func(*http.Request) (spacecat.Viewer, error) { return spacecat.Viewer{Name: name}, nil })
