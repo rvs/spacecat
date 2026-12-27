@@ -398,6 +398,8 @@ type artifactJSON struct {
 	URL       string          `json:"url"`
 	UpdatedAt time.Time       `json:"updated_at"`
 	Grants    []sharedb.Grant `json:"grants,omitempty"`
+	// NotesStale, for editors, names the versions AGENTS.md may not know of.
+	NotesStale string `json:"notes_stale,omitempty"`
 	// Warnings is advice on what was just published.
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -445,6 +447,9 @@ func (s *Server) describe(ctx context.Context, a sharedb.Artifact, role int) (ar
 			return out, err
 		case !n.Done || n.Failed != "":
 			out.Notes = &notesJSON{Version: n.Version, Writing: !n.Done, Failed: n.Failed}
+		}
+		if out.NotesStale, err = s.notesStale(ctx, a, vs); err != nil {
+			return out, err
 		}
 		draft, err := repo.draft(ctx)
 		if err != nil {

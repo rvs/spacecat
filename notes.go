@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -179,7 +180,8 @@ func (s *Server) handleNotesDone(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if string(files[briefFile]) != string(then[briefFile]) {
-			return nil
+			failed = fmt.Sprintf("AGENTS.md was changed since v%d, by v%d at the latest; these notes were dropped, not to overwrite it.", n.Version, latest.Number)
+			return q.FinishNotes(ctx, sharedb.FinishNotesParams{Failed: failed, ID: n.ID})
 		}
 		files[briefFile] = []byte(req.Body)
 		commit, err := s.store.repo(a).propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, fmt.Sprintf("Notes for agents, on version %d", n.Version), origin{}, time.Now())
@@ -209,4 +211,46 @@ func (s *Server) handleNotesDone(w http.ResponseWriter, r *http.Request) error {
 	s.notify(artifactKey(n.ArtifactID))
 	writeJSON(w, 200, map[string]any{"version": version, "failed": failed})
 	return nil
+}
+
+// notesStale names the versions that came after AGENTS.md last changed in
+// vs, the page's versions: what the notes may not know of. Versions whose
+// notes are still being written are not counted. "" if there are none, or
+// the newest version has no AGENTS.md.
+func (s *Server) notesStale(ctx context.Context, a sharedb.Artifact, vs []version) (string, error) {
+	if len(vs) == 0 {
+		return "", nil
+	}
+	repo := s.store.repo(a)
+	if _, ok, err := repo.file(ctx, vs[len(vs)-1].Commit, briefFile); err != nil || !ok {
+		return "", err
+	}
+	out, err := repo.git(ctx, nil, nil, "log", "--first-parent", "-1", "--format=%H", vs[len(vs)-1].Commit, "--", briefFile)
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(vs, func(v version) bool { return v.Commit == strings.TrimSpace(string(out)) })
+	if i < 0 {
+		return "", fmt.Errorf("@%s/%s: AGENTS.md last changed in %q, not a version", a.Owner, a.Slug, out)
+	}
+	written, from := vs[i].Number, vs[i].Number
+	n, err := s.store.q.LatestNotes(ctx, a.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if err == nil && !n.Done {
+		from = max(from, n.Version)
+	}
+	var since []string
+	for _, v := range vs[from:] {
+		by := "@" + v.Author
+		if v.Thread != 0 {
+			by = fmt.Sprintf("thread %d, asked by @%s", v.Thread, v.AskedBy)
+		}
+		since = append(since, fmt.Sprintf("v%d (%s): %s", v.Number, by, v.Message))
+	}
+	if len(since) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("The notes for agents were last changed in v%d; since then: %s.", written, strings.Join(since, "; ")), nil
 }

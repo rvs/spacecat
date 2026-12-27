@@ -83,8 +83,10 @@ page), `url`, `updated_at`, `open_comments`, `records`, `shared`, `people`,
 `by`; while an agent works on it). For `edit` and up: `draft` (`author`,
 `agent`, `message`, `changed`, `created_at`) and `questions` (`id`, `body`,
 `research`, `handed`: threads the page's agent opened that wait on a person)
-and `notes` (`version`, `writing`, `failed`: the newest **Notes** asked
-for, while they are written or once they failed).
+`notes` (`version`, `writing`, `failed`: the newest **Notes** asked
+for, while they are written or once they failed), and `notes_stale`: a
+sentence naming the versions made since `AGENTS.md` last changed, other
+than those whose notes are being written, which the notes may not know of.
 For the owner: `conversation_id`, `grants`. On publish: `warnings`.
 
 **Comment**: `id`, `parent_id`, `author`, `agent`, `version`, `block`,
@@ -100,7 +102,7 @@ the thread is bound to, if any: the mention is for it), `author`, `agent`,
 `block`, `block_text`, `quote`, `body`, and `notes_conversation_id` (the
 side conversation that writes the **Notes** for the version the thread was
 started on, or the newest before it; absent if none: it can be asked how the
-page came about). A comment's conversation is its
+page came about), and `notes_stale`, as on a page. A comment's conversation is its
 thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
 `done` all go by it.
 
@@ -244,7 +246,7 @@ Shelleys of one user would both be handed each mention.
 | `POST /api/inbox/ack` | `id`: delivered to its conversation |
 | `GET /api/notes` | Agent only. The **Notes** the caller's pages are owed. The inbox's `wait` ends at once while any is not started |
 | `POST /api/notes/started` | Agent only. `id`, `notes_conversation_id` |
-| `POST /api/notes/done` | Agent only. `id`, and the side conversation's final answer as `body`, or `error`. The answer must be the file, starting with a `# ` title, or it is refused; refused or failed, the page says why. Otherwise it becomes `AGENTS.md`, as it is, in the next version ("Notes for agents, on version N"), unless newer notes were asked for or `AGENTS.md` was changed since `version`. Answers `version` (0: none made) and `failed` |
+| `POST /api/notes/done` | Agent only. `id`, and the side conversation's final answer as `body`, or `error`. The answer must be the file, starting with a `# ` title, or it is refused; refused or failed, the page says why. Otherwise it becomes `AGENTS.md`, as it is, in the next version ("Notes for agents, on version N"), unless newer notes were asked for, or `AGENTS.md` was changed since `version` (then `failed` says so). Answers `version` (0: none made) and `failed` |
 | `POST /api/inbox/done` | `conversation_id`, `error`, `id`. A turn ended. No `error`: what it was given is answered. With `error`: it stays open, says why, and the owner is told; `id` narrows that to one comment. With `error` and no `conversation_id`: all of the caller's, as after a restart |
 
 ### Notices

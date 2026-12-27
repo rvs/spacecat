@@ -81,6 +81,18 @@ spacecat publish report.html -m "Added the p99 chart"   # same file again: a new
   more. If you publish an `AGENTS.md` yourself, it is revised, not replaced.
   It is never the page readers open.
 
+A page is also a git repository. To work on one you did not publish from
+here, or to keep its history next to your edits:
+
+```bash
+spacecat clone @tanya/q3-report           # into ./q3-report, as you
+cd q3-report && $EDITOR index.html
+git commit -am "Added the p99 chart" && git push   # the next version
+```
+
+A push is a publish: the same checks, lint warnings as `remote:` lines.
+Push one commit on top of the newest version (`git pull --rebase` first).
+
 For work that takes a while, give people something to open at once:
 
 ```bash

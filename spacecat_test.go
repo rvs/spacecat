@@ -1662,7 +1662,7 @@ func TestNotes(t *testing.T) {
 	if d := done(n[0].ID, notes); d.Version != 3 || d.Failed != "" {
 		t.Fatalf("notes: %+v", d)
 	}
-	if a := art(); !a.Brief || a.Notes != nil || agentsMD(3) != notes {
+	if a := art(); !a.Brief || a.Notes != nil || a.NotesStale != "" || agentsMD(3) != notes {
 		t.Fatalf("v3: %+v %q", a, agentsMD(3))
 	}
 	var vs []versionJSON
@@ -1680,6 +1680,9 @@ func TestNotes(t *testing.T) {
 		t.Fatalf("v4 lost the notes: %q", agentsMD(4))
 	}
 	four := owed()[0]
+	if a := art(); a.NotesStale != "" {
+		t.Fatalf("stale while the notes for v4 are written: %q", a.NotesStale)
+	}
 	if four.Brief != notes {
 		t.Fatalf("asked without the notes: %+v", four)
 	}
@@ -1694,7 +1697,7 @@ func TestNotes(t *testing.T) {
 	// Notes someone changed since are theirs.
 	started(n[0].ID, "cP5")
 	w.do(Viewer{Name: "ann"}, false, nil, "PUT", "/api/a/ann/doc/brief", map[string]any{"version": 5, "body": "# mine\n"}, nil)
-	if d := done(n[0].ID, notes+"more\n"); d.Version != 0 || agentsMD(6) != "# mine\n" {
+	if d := done(n[0].ID, notes+"more\n"); d.Version != 0 || agentsMD(6) != "# mine\n" || !strings.Contains(d.Failed, "changed since v5, by v6") {
 		t.Fatalf("notes over an edit: %+v", d)
 	}
 
@@ -1709,4 +1712,9 @@ func TestNotes(t *testing.T) {
 	if w.call("ann", "GET", "/api/inbox", nil, &got); got[len(got)-1].Notes != "cP5" {
 		t.Fatalf("a later comment: %+v", got)
 	}
+	// The versions since AGENTS.md last changed are named, to the thread
+	// and to editors; the thread fixes the notes its change makes wrong.
+	stale := "The notes for agents were last changed in v6; since then: v7 (@ann): "
+	has(t, got[len(got)-1].ThreadText(), stale+"Published. Check AGENTS.md", "fix AGENTS.md in the same commit")
+	has(t, art().NotesStale, stale)
 }
