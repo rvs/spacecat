@@ -900,4 +900,11 @@ func TestViewerBrief(t *testing.T) {
 	c.open("/@ann/asked")
 	c.click(`button[title="Notes for agents"]`)
 	c.sees("Shelley wrote no notes for v1: The side conversation's answer is not the file")
+
+	// And the versions the notes may not know of.
+	w.call("ann", "GET", "/api/a/ann/plan/files/plan.html", nil, nil)
+	w.publish("ann", publishRequest{Slug: "plan", Files: map[string][]byte{"plan.html": []byte(block("Ship it on Monday."))}})
+	c.open("/@ann/plan")
+	c.click(`button[title="Notes for agents"]`)
+	c.sees("The notes for agents were last changed in v2; since then: v3 (@ann)")
 }

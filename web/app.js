@@ -413,6 +413,7 @@ async function briefDialog(e) {
     h("p", { class: "sub" }, "AGENTS.md: whoever works on this page next, and the Shelley that answers a comment, starts from it. Readers never open it as the page."),
     n?.writing && h("p", { class: "sub", role: "status" }, `Shelley is writing the notes for v${n.version}; they come as the next version.`),
     n?.failed && h("p", { class: "sub", role: "alert" }, `Shelley wrote no notes for v${n.version}: ${n.failed}`),
+    S.art.notes_stale && h("p", { class: "sub", role: "status" }, S.art.notes_stale),
     text,
     canEdit() && h("div", { class: "row" }, h("span", { class: "spacer" }),
       h("button", { class: "btn", onclick: closePop }, "Cancel"),

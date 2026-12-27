@@ -347,6 +347,17 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) error {
 				if m.Notes, err = s.store.q.NotesConversation(r.Context(), sharedb.NotesConversationParams{ArtifactID: c.ArtifactID, Version: c.Version}); err != nil {
 					return err
 				}
+				a, err := s.store.q.GetArtifactByID(r.Context(), c.ArtifactID)
+				if err != nil {
+					return err
+				}
+				vs, err := s.store.repo(a).versions(r.Context())
+				if err != nil {
+					return err
+				}
+				if m.NotesStale, err = s.notesStale(r.Context(), a, vs); err != nil {
+					return err
+				}
 				out = append(out, m)
 			}
 			if len(out) > 0 {

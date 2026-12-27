@@ -450,7 +450,7 @@ func TestCLISetup(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(home, hook)); st.Mode()&0o111 == 0 {
 		t.Fatal("the hook is not executable")
 	}
-	has(t, read(".config/agents/skills/sharing/SKILL.md"), "name: sharing", "spacecat publish", "<share_comment>", "AGENTS.md")
+	has(t, read(".config/agents/skills/sharing/SKILL.md"), "name: sharing", "spacecat publish", "<share_comment>", "AGENTS.md", "git push")
 	has(t, read(".config/agents/skills/presenting/SKILL.md"), "name: presenting", "/present", "spacecat working")
 	has(t, read(".config/systemd/user/spacecat-deliver.service"), " deliver", "Restart=always", "WantedBy=default.target")
 
