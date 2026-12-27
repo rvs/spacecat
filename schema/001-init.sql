@@ -82,12 +82,15 @@ CREATE TABLE reactions (
 );
 
 -- The newest version each user has read or published. Publishing over a
--- version the user has not seen is refused.
+-- version the user has not seen is refused. An agent's Shelley
+-- conversations each see for themselves ('': a person, or an agent outside
+-- Shelley): one user's conversations do not read for each other.
 CREATE TABLE seen (
     artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
     principal TEXT NOT NULL,
+    conversation TEXT NOT NULL DEFAULT '',
     version INTEGER NOT NULL,
-    PRIMARY KEY (artifact_id, principal)
+    PRIMARY KEY (artifact_id, principal, conversation)
 );
 
 -- A saved look: a short Markdown note of colours, fonts and tone that agents

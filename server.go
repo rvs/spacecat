@@ -42,6 +42,9 @@ type Viewer struct {
 	Agent bool
 	// Host is the machine an agent with Basic auth said it calls from, if any.
 	Host string
+	// Conversation is the Shelley conversation an agent calls from
+	// (client.ConversationHeader), if any: what it has read is its own.
+	Conversation string
 }
 
 func (v Viewer) principals() []string {
@@ -291,6 +294,9 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 			writeErr(w, err)
 			return
 		}
+		if v.Agent {
+			v.Conversation = r.Header.Get(client.ConversationHeader)
+		}
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, v)))
 	})
 }
@@ -365,23 +371,23 @@ func (s *Server) loadVersion(r *http.Request, spec string) (sharedb.Artifact, in
 // --- artifacts ---
 
 type artifactJSON struct {
-	Owner       string          `json:"owner"`
-	Slug        string          `json:"slug"`
-	Title       string          `json:"title"`
-	Description string          `json:"description"`
-	Access      string          `json:"access"`
-	Role        string          `json:"role"`
-	Version     int64           `json:"version"`
-	Brief       bool            `json:"brief"` // the newest version has an AGENTS.md
+	Owner       string `json:"owner"`
+	Slug        string `json:"slug"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Access      string `json:"access"`
+	Role        string `json:"role"`
+	Version     int64  `json:"version"`
+	Brief       bool   `json:"brief"` // the newest version has an AGENTS.md
 	// Notes is how the newest notes for agents asked of the page's
 	// conversation stand; for those who may edit, while it writes them or
 	// once they failed.
-	Notes *notesJSON `json:"notes,omitempty"`
-	Records     int64           `json:"records"`
-	Shared      bool            `json:"shared"` // with at least one named person
-	People      []string        `json:"people"` // the owner and those it is shared with
-	Status      json.RawMessage `json:"status,omitempty"`
-	Listening   bool            `json:"listening"`
+	Notes     *notesJSON      `json:"notes,omitempty"`
+	Records   int64           `json:"records"`
+	Shared    bool            `json:"shared"` // with at least one named person
+	People    []string        `json:"people"` // the owner and those it is shared with
+	Status    json.RawMessage `json:"status,omitempty"`
+	Listening bool            `json:"listening"`
 	// Conversation is the Shelley conversation that published the page; only its owner sees it.
 	Conversation string     `json:"conversation_id,omitempty"`
 	Draft        *draftJSON `json:"draft,omitempty"` // for those who may edit
@@ -931,7 +937,7 @@ func (s *Server) latest(ctx context.Context, a sharedb.Artifact) (version, error
 
 // hasRead refuses a change by someone who has not read what it replaces.
 func hasRead(ctx context.Context, q *sharedb.Queries, a sharedb.Artifact, v Viewer, latest version) error {
-	seen, err := q.GetSeen(ctx, sharedb.GetSeenParams{ArtifactID: a.ID, Principal: v.Name})
+	seen, err := q.GetSeen(ctx, sharedb.GetSeenParams{ArtifactID: a.ID, Principal: v.Name, Conversation: v.Conversation})
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -961,7 +967,7 @@ func (s *Server) accept(ctx context.Context, q *sharedb.Queries, a *sharedb.Arti
 		return 0, err
 	}
 	n := latest.Number + 1
-	if err := q.SetSeen(ctx, sharedb.SetSeenParams{ArtifactID: a.ID, Principal: v.Name, Version: n}); err != nil {
+	if err := q.SetSeen(ctx, sharedb.SetSeenParams{ArtifactID: a.ID, Principal: v.Name, Conversation: v.Conversation, Version: n}); err != nil {
 		return 0, err
 	}
 	a.Status = "" // a new version ends "working on it"
@@ -1071,7 +1077,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return errf(404, "not_found", "Version %d has no file %q.", v.Number, r.PathValue("path"))
 	}
-	if err := s.store.q.SetSeen(r.Context(), sharedb.SetSeenParams{ArtifactID: a.ID, Principal: viewerOf(r).Name, Version: v.Number}); err != nil {
+	if err := s.store.q.SetSeen(r.Context(), sharedb.SetSeenParams{ArtifactID: a.ID, Principal: viewerOf(r).Name, Conversation: viewerOf(r).Conversation, Version: v.Number}); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

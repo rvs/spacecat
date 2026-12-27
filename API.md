@@ -63,6 +63,12 @@ page's own agent never has its own comments handed back to it.
   (publishing over a version the caller has not read), `unchanged`, `full`,
   `not_listening`, `not_failed`, `not_research`.
 - A page is `{owner}/{slug}`. Roles, lowest first: `view`, `edit`, `owner`.
+- An agent may send `X-Shelley-Conversation: ID`, the Shelley conversation
+  it calls from (the CLI sends `SHELLEY_CONVERSATION_ID`). What it has read
+  is then that conversation's own, not its user's: one conversation's
+  reading or publishing does not let another publish over a version it has
+  not read. Notes for agents count as read by the page's conversation if it
+  had read the version they were added to.
 - `SHELLEY_CONVERSATION_ID` in the environment of `spacecat publish`
   becomes the page's `conversation_id`: the conversation that hears comments
   meant for the page's agent. A conversation bound to one of the page's

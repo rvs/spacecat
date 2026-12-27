@@ -533,16 +533,17 @@ func (q *Queries) GetRecord(ctx context.Context, arg GetRecordParams) (Record, e
 }
 
 const getSeen = `-- name: GetSeen :one
-SELECT version FROM seen WHERE artifact_id = ? AND principal = ?
+SELECT version FROM seen WHERE artifact_id = ? AND principal = ? AND conversation = ?
 `
 
 type GetSeenParams struct {
-	ArtifactID int64  `json:"artifact_id"`
-	Principal  string `json:"principal"`
+	ArtifactID   int64  `json:"artifact_id"`
+	Principal    string `json:"principal"`
+	Conversation string `json:"conversation"`
 }
 
 func (q *Queries) GetSeen(ctx context.Context, arg GetSeenParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getSeen, arg.ArtifactID, arg.Principal)
+	row := q.db.QueryRowContext(ctx, getSeen, arg.ArtifactID, arg.Principal, arg.Conversation)
 	var version int64
 	err := row.Scan(&version)
 	return version, err
@@ -1466,18 +1467,24 @@ func (q *Queries) SetLink(ctx context.Context, arg SetLinkParams) error {
 }
 
 const setSeen = `-- name: SetSeen :exec
-INSERT INTO seen (artifact_id, principal, version) VALUES (?, ?, ?)
-ON CONFLICT (artifact_id, principal) DO UPDATE SET version = MAX(seen.version, excluded.version)
+INSERT INTO seen (artifact_id, principal, conversation, version) VALUES (?, ?, ?, ?)
+ON CONFLICT (artifact_id, principal, conversation) DO UPDATE SET version = MAX(seen.version, excluded.version)
 `
 
 type SetSeenParams struct {
-	ArtifactID int64  `json:"artifact_id"`
-	Principal  string `json:"principal"`
-	Version    int64  `json:"version"`
+	ArtifactID   int64  `json:"artifact_id"`
+	Principal    string `json:"principal"`
+	Conversation string `json:"conversation"`
+	Version      int64  `json:"version"`
 }
 
 func (q *Queries) SetSeen(ctx context.Context, arg SetSeenParams) error {
-	_, err := q.db.ExecContext(ctx, setSeen, arg.ArtifactID, arg.Principal, arg.Version)
+	_, err := q.db.ExecContext(ctx, setSeen,
+		arg.ArtifactID,
+		arg.Principal,
+		arg.Conversation,
+		arg.Version,
+	)
 	return err
 }
 
