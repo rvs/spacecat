@@ -233,10 +233,14 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 		}
 		src := pos[0]
 		var err error
-		if req.Files, err = readPage(src); err != nil {
+		if req.Files, err = readFolder(src); err != nil {
 			return err
 		}
-		first := entry(slices.Collect(maps.Keys(req.Files)))
+		view, err := packSite(req.Files) // what the reader opens
+		if err != nil {
+			return err
+		}
+		first := entry(slices.Collect(maps.Keys(view)))
 		if first == "" {
 			return fmt.Errorf("%s has no .html or .md file to open", src)
 		}
@@ -257,7 +261,7 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 			req.Slug = client.Slugify(strings.TrimSuffix(filepath.Base(abs), filepath.Ext(abs)))
 		}
 		if req.Title == "" {
-			req.Title = titleOf(first, req.Files[first])
+			req.Title = titleOf(first, view[first])
 		}
 		var a artifactJSON
 		if err := c.Do(ctx, "POST", "/api/artifacts", req, &a); err != nil {
@@ -806,9 +810,18 @@ func audience(a artifactJSON) string {
 	return "private to @" + a.Owner
 }
 
-// readPage reads what a publish of src would hold: one file, or a folder,
+// readPage reads what a reader of src would open: one file, or a folder,
 // with a folder of sections packed into its one page.
 func readPage(src string) (map[string][]byte, error) {
+	files, err := readFolder(src)
+	if err != nil {
+		return nil, err
+	}
+	return packSite(files)
+}
+
+// readFolder reads what a publish of src holds: one file, or a folder.
+func readFolder(src string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	info, err := os.Stat(src)
 	if err != nil {
@@ -832,5 +845,5 @@ func readPage(src string) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return packSite(files)
+	return files, nil
 }

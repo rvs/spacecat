@@ -474,19 +474,24 @@ func TestCLIPublishSite(t *testing.T) {
 	if strings.Contains(got, "Broken link") {
 		t.Fatalf("a section's links start from the page:\n%s", got)
 	}
+	// The page keeps the folder as written; the one page is made when read.
 	out := filepath.Join(t.TempDir(), "out")
-	has(t, s.ok("read", "study", "-o", out), filepath.Join(out, "index.html"), filepath.Join(out, "pages", "01-overview.html"), filepath.Join(out, "img", "a.svg"))
-	data, _ := os.ReadFile(filepath.Join(out, "index.html"))
-	has(t, string(data), `<title>Two cores</title>`, `.x{color:red}`, `name="viewport"`,
+	has(t, s.ok("read", "study", "-o", out), filepath.Join(out, "head.html"), filepath.Join(out, "pages", "01-overview.html"), filepath.Join(out, "img", "a.svg"))
+	if _, err := os.Stat(filepath.Join(out, "index.html")); err == nil {
+		t.Fatal("the made page was stored")
+	}
+	data := s.get(s.me, "/c/@"+s.me+"/study/1/")
+	has(t, data, `<title>Two cores</title>`, `.x{color:red}`, `name="viewport"`,
 		`data-route="overview"`, `data-route="minion/lineage"`, `data-route="source-reports/audit"`,
 		`<a href="#/minion/pipeline">The pipeline lost stages</a>`, `>Minion<`, `>Source reports<`, `<a href="#/overview">Overview</a>`,
 		`<table>`, `data-part="deep"`)
-	if strings.Index(string(data), `data-route="overview"`) > strings.Index(string(data), `data-route="minion/lineage"`) {
+	if strings.Index(data, `data-route="overview"`) > strings.Index(data, `data-route="minion/lineage"`) {
 		t.Fatal("pages out of order")
 	}
-	// What was read back publishes again; a hand-written index.html is not overwritten.
+	// What was read back publishes again; a hand-written index.html beside pages/ is refused.
 	os.WriteFile(filepath.Join(out, "pages", "01-overview.html"), []byte(`<h1>Overview</h1><p>Changed.</p>`), 0o644)
 	has(t, s.ok("publish", out, "-to", "study"), "Published version 2")
+	has(t, s.get(s.me, "/c/@"+s.me+"/study/2/"), "Changed.")
 	os.WriteFile(filepath.Join(out, "index.html"), []byte(goodPage), 0o644)
 	has(t, s.fails("publish", out, "-to", "study"), "index.html", "pages/")
 }

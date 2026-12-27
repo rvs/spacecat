@@ -74,7 +74,7 @@ func packSite(files map[string][]byte) (map[string][]byte, error) {
 	if len(pages) == 0 {
 		return files, nil
 	}
-	if old, ok := files["index.html"]; ok && !bytes.Contains(old, []byte(siteMark)) {
+	if _, ok := files["index.html"]; ok {
 		return nil, fmt.Errorf("the folder has both pages/ and an index.html of its own: with pages/ the index.html is made for you (put what belongs in <head> in head.html)")
 	}
 	var nav, main strings.Builder
@@ -200,3 +200,12 @@ body{margin:0;font:17px/1.6 system-ui,sans-serif;color:#1d1d1f;background:#fff}
 </script>
 </body></html>
 `
+
+// isSite says whether files of these names are a site, whose index.html
+// is made when it is read.
+func isSite(names []string) bool {
+	return slices.ContainsFunc(names, func(p string) bool {
+		ext := path.Ext(p)
+		return strings.HasPrefix(p, "pages/") && (ext == ".html" || ext == ".md")
+	})
+}

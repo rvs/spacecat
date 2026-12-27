@@ -583,14 +583,18 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 	if _, err := parseBase(req.Base); err != nil {
 		return err
 	}
+	view, err := packSite(req.Files) // what the reader opens
+	if err != nil {
+		return errf(400, "bad_request", "%v", err)
+	}
 	given := req.Description
 	if given == "" && len(req.Files) > 0 {
-		req.Description = describePage(req.Files[entry(slices.Collect(maps.Keys(req.Files)))])
+		req.Description = describePage(view[entry(slices.Collect(maps.Keys(view)))])
 	}
 	ctx := r.Context()
 	var a sharedb.Artifact
 	var created bool
-	err := s.store.tx(ctx, func(q *sharedb.Queries, _ *sql.Tx) error {
+	err = s.store.tx(ctx, func(q *sharedb.Queries, _ *sql.Tx) error {
 		var err error
 		a, err = q.GetArtifact(ctx, sharedb.GetArtifactParams{Owner: req.Owner, Slug: req.Slug})
 		switch {
@@ -673,7 +677,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 	d.Grants = nil
 	if len(req.Files) > 0 {
 		site, _ := parseBase(a.Base)
-		d.Warnings = lint(served(req.Files, site), given)
+		d.Warnings = lint(served(view, site), given)
 	}
 	writeJSON(w, 200, d)
 	return nil
