@@ -22,7 +22,7 @@ type draftJSON struct {
 	Message   string    `json:"message"`
 	Changed   string    `json:"changed"` // against the newest version, as git puts it
 	CreatedAt time.Time `json:"created_at"`
-	threadMark
+	origin
 }
 
 // draft is the page's draft commit, or "".
@@ -45,7 +45,7 @@ func (r repo) describeDraft(ctx context.Context, commit, against string) (*draft
 		return nil, err
 	}
 	msg, tr := splitMessage(f[2])
-	d.Message, d.Agent, d.threadMark = msg, tr["via"] == "Shelley", markOf(tr)
+	d.Message, d.Agent, d.origin = msg, tr["via"] == "Shelley", markOf(tr)
 	if against == "" {
 		d.Changed = "the first version"
 		return d, nil
@@ -65,7 +65,7 @@ func (r repo) meta(ctx context.Context, commit string) (m meta, err error) {
 }
 
 // propose a draft: files on top of the page's draft, or of its newest version.
-func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer, req publishRequest, mark threadMark) error {
+func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer, req publishRequest, mark origin) error {
 	repo := s.store.repo(a)
 	latest, err := s.latest(ctx, a)
 	if err != nil {
@@ -126,7 +126,7 @@ func (s *Server) handlePublishDraft(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return err
 		}
-		commit, err := repo.repropose(ctx, latest.Commit, draft, v, d.Message, d.threadMark)
+		commit, err := repo.repropose(ctx, latest.Commit, draft, v, d.Message, d.origin)
 		if err != nil {
 			return err
 		}

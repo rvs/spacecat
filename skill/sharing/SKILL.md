@@ -72,17 +72,14 @@ spacecat publish report.html -m "Added the p99 chart"   # same file again: a new
   it in the folder. Libraries, fonts and images load over HTTPS.
 - Publishing from a conversation ties the page to it: comments that mention
   `@shelley` come back to you there (see below).
-- **Give the page a brief.** Publish a folder with the page and an
-  `AGENTS.md` beside it. Whoever works on the page next starts from it, and
-  so does the Shelley that answers a comment thread, which sees nothing of
-  this conversation. Write down:
-  - what the page is for, and for whom;
-  - the key context: sources, data, and where they came from;
-  - the decisions made, and why;
-  - how to work on it: which files, how to rebuild, what to check;
-  - what is out of scope.
-  The brief is never the page readers open. `publish` warns when it is
-  missing.
+- **Notes for agents come by themselves.** Each time you publish, a side
+  conversation of this one (a /btw, shown in your /btw panel) is asked for
+  the page's `AGENTS.md`: what it is for, its sources, the decisions made,
+  what not to change, how to work on it. Its answer becomes the next
+  version. Whoever works on the page next, such as the Shelley answering a
+  comment thread, starts from it and may ask that side conversation for
+  more. If you publish an `AGENTS.md` yourself, it is revised, not replaced.
+  It is never the page readers open.
 
 For work that takes a while, give people something to open at once:
 

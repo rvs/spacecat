@@ -342,12 +342,26 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) error {
 					if err != nil {
 						return err
 					}
-					m.Block, m.BlockText, m.Quote = parent.Block, parent.BlockText, parent.Quote
+					m.Block, m.BlockText, m.Quote, c.Version = parent.Block, parent.BlockText, parent.Quote, parent.Version
+				}
+				if m.Notes, err = s.store.q.NotesConversation(r.Context(), sharedb.NotesConversationParams{ArtifactID: c.ArtifactID, Version: c.Version}); err != nil {
+					return err
 				}
 				out = append(out, m)
 			}
 			if len(out) > 0 {
 				writeJSON(w, 200, out)
+				return nil
+			}
+		}
+		// Notes to ask for are work for deliver too: it should come at once.
+		if only == "" {
+			wanted, err := s.notesWanted(r.Context(), v.Name)
+			if err != nil {
+				return err
+			}
+			if wanted {
+				writeJSON(w, 200, []client.Mention{})
 				return nil
 			}
 		}

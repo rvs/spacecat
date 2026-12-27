@@ -838,7 +838,7 @@ func TestViewerFollowsLinks(t *testing.T) {
 	}
 }
 
-// The brief is a place of its own: everyone who reads the page can open
+// The notes for agents are a place of their own: everyone who reads the page can open
 // it from the bar, and editors change it there.
 func TestViewerBrief(t *testing.T) {
 	w := newWorld(t)
@@ -854,9 +854,9 @@ func TestViewerBrief(t *testing.T) {
 	b := openTab(t, w, "bob")
 	b.open("/@ann/bare")
 	b.framed()
-	b.until(`!document.querySelector('button[title="The page\'s brief"]')`)
+	b.until(`!document.querySelector('button[title="Notes for agents"]')`)
 	b.open("/@ann/plan")
-	b.click(`button[title="The page's brief"]`)
+	b.click(`button[title="Notes for agents"]`)
 	b.until(`document.querySelector(".brief textarea")?.value.includes("Keep it short.")`)
 	b.until(`document.querySelector(".brief textarea").readOnly && !document.querySelector(".brief .btn.primary")`)
 	// The notes are a block of free text, not a rounded field.
@@ -864,14 +864,14 @@ func TestViewerBrief(t *testing.T) {
 
 	c := openTab(t, w, "cat")
 	c.open("/@ann/plan")
-	c.click(`button[title="The page's brief"]`)
+	c.click(`button[title="Notes for agents"]`)
 	c.until(`document.querySelector(".brief textarea")?.value.includes("Keep it short.")`)
 	c.typeIn(".brief textarea", " And to the point.")
 	c.click(".brief .btn.primary")
-	c.sees("Brief saved as v2")
+	c.sees("Notes saved as v2")
 	var vs []versionJSON
 	w.call("ann", "GET", "/api/a/ann/plan/versions", nil, &vs)
-	if len(vs) != 2 || vs[0].Message != "Edited the brief" || vs[0].Author != "cat" {
+	if len(vs) != 2 || vs[0].Message != "Edited the notes for agents" || vs[0].Author != "cat" {
 		t.Fatalf("versions: %+v", vs)
 	}
 	rec := httptest.NewRecorder()
@@ -883,8 +883,21 @@ func TestViewerBrief(t *testing.T) {
 
 	// An editor may give a page its first brief.
 	c.open("/@ann/bare")
-	c.click(`button[title="The page's brief"]`)
+	c.click(`button[title="Notes for agents"]`)
 	c.typeIn(".brief textarea", "# Brief")
 	c.click(".brief .btn.primary")
-	c.sees("Brief saved as v2")
+	c.sees("Notes saved as v2")
+
+	// Editors see the page's Shelley write them, and why it wrote none.
+	w.publish("ann", publishRequest{Slug: "asked", ConversationID: "cO", Files: onePage(block("Asked."))})
+	w.call("ann", "PUT", "/api/a/ann/asked/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	c.open("/@ann/asked")
+	c.click(`button[title="Notes for agents"]`)
+	c.sees("Shelley is writing the notes for v1")
+	var owed []client.Notes
+	w.call("ann", "GET", "/api/notes", nil, &owed)
+	w.call("ann", "POST", "/api/notes/done", map[string]any{"id": owed[0].ID, "body": "Sure! Here they are."}, nil)
+	c.open("/@ann/asked")
+	c.click(`button[title="Notes for agents"]`)
+	c.sees("Shelley wrote no notes for v1: The side conversation's answer is not the file")
 }

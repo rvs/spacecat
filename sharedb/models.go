@@ -73,6 +73,15 @@ type Migration struct {
 	AppliedAt time.Time `json:"applied_at"`
 }
 
+type Note struct {
+	ID             int64  `json:"id"`
+	ArtifactID     int64  `json:"artifact_id"`
+	Version        int64  `json:"version"`
+	ConversationID string `json:"conversation_id"`
+	Done           bool   `json:"done"`
+	Failed         string `json:"failed"`
+}
+
 type Notice struct {
 	ID         int64     `json:"id"`
 	Recipient  string    `json:"recipient"`

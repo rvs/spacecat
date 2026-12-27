@@ -131,3 +131,20 @@ CREATE TABLE notices (
     pushed BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX notices_by_recipient ON notices (recipient, seen, id);
+
+-- Notes for agents: a version the page's conversation published asks it,
+-- in a side conversation (a Shelley /btw), for the page's AGENTS.md.
+-- spacecat deliver starts that conversation and brings its answer.
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL, -- the one the notes are for
+    -- The side conversation; empty until deliver starts it. Later
+    -- conversations on the page may ask it how the page came about.
+    conversation_id TEXT NOT NULL DEFAULT '',
+    -- done: its answer was brought, or failed, or newer notes were asked for.
+    done BOOLEAN NOT NULL DEFAULT FALSE,
+    -- failed: why there are no notes from it, shown on the page.
+    failed TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX notes_by_artifact ON notes (artifact_id, version);

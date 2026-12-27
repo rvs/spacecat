@@ -219,7 +219,7 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 		if strings.Trim(c.old, "0") != "" && c.old != latest.Commit || strings.Trim(c.old, "0") == "" && latest.Commit != "" {
 			return errf(http.StatusConflict, "conflict", "fetch first: main is at version %d, by %s, since you fetched; git pull --rebase, then push again", latest.Number, latest.Author)
 		}
-		var mark threadMark
+		var mark origin
 		if m, mark, err = rp.checkPush(ctx, c.new, latest.Commit, v); err != nil {
 			return err
 		}
