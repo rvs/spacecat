@@ -189,39 +189,53 @@ func lint(files map[string][]byte, description string) []string {
 	return out
 }
 
-// rebase points the links that start with / at the site the files were cut
-// from, where they still lead somewhere. A link one of the files answers is
-// made relative, so it leads to that file.
-func rebase(files map[string][]byte, base string) error {
+// parseBase reads the site a page was cut from: "" for none.
+func parseBase(base string) (*url.URL, error) {
+	if base == "" {
+		return nil, nil
+	}
 	site, err := url.Parse(base)
 	if err != nil || site.Scheme != "https" || site.Host == "" {
-		return fmt.Errorf("-base must be an https address, such as https://example.com")
+		return nil, errf(400, "bad_request", "The base must be an https address, such as https://example.com, not %q.", base)
 	}
-	for p, data := range files {
-		if ext := path.Ext(p); ext != ".html" && ext != ".htm" {
-			continue
+	return site, nil
+}
+
+// rebase points the links in the HTML file p that start with / at the site
+// the files were cut from, where they still lead somewhere. A link one of
+// the files answers is made relative, so it leads to that file.
+func rebase(data []byte, p string, has func(string) bool, site *url.URL) []byte {
+	if ext := path.Ext(p); site == nil || ext != ".html" && ext != ".htm" {
+		return data
+	}
+	return lintRef.ReplaceAllFunc(data, func(tag []byte) []byte {
+		m := lintRef.FindSubmatchIndex(tag)
+		ref := string(tag[m[2]:m[3]])
+		if !strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "//") {
+			return tag
 		}
-		files[p] = lintRef.ReplaceAllFunc(data, func(tag []byte) []byte {
-			m := lintRef.FindSubmatchIndex(tag)
-			ref := string(tag[m[2]:m[3]])
-			if !strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, "//") {
-				return tag
-			}
-			u, err := url.Parse(ref)
+		u, err := url.Parse(ref)
+		if err != nil {
+			return tag
+		}
+		to := site.ResolveReference(u).String()
+		if has(strings.TrimPrefix(u.Path, "/")) {
+			rel, err := filepath.Rel("/"+path.Dir(p), u.Path)
 			if err != nil {
 				return tag
 			}
-			to := site.ResolveReference(u).String()
-			if _, ok := files[strings.TrimPrefix(u.Path, "/")]; ok {
-				rel, err := filepath.Rel("/"+path.Dir(p), u.Path)
-				if err != nil {
-					return tag
-				}
-				u.Path = filepath.ToSlash(rel)
-				to = u.String()
-			}
-			return slices.Concat(tag[:m[2]], []byte(to), tag[m[3]:])
-		})
+			u.Path = filepath.ToSlash(rel)
+			to = u.String()
+		}
+		return slices.Concat(tag[:m[2]], []byte(to), tag[m[3]:])
+	})
+}
+
+// served is the files as readers get them.
+func served(files map[string][]byte, site *url.URL) map[string][]byte {
+	out := map[string][]byte{}
+	for p, data := range files {
+		out[p] = rebase(data, p, func(n string) bool { _, ok := files[n]; return ok }, site)
 	}
-	return nil
+	return out
 }

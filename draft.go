@@ -74,7 +74,7 @@ func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer,
 	if err != nil {
 		return err
 	}
-	commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description}, v, req.Message, time.Now())
+	commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, time.Now())
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func (s *Server) handlePublishDraft(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return err
 		}
-		a.Title, a.Description = m.Title, m.Description
+		a.Title, a.Description, a.Base = m.Title, m.Description, m.Base
 		d, err := repo.describeDraft(ctx, draft, "")
 		if err != nil {
 			return err

@@ -16,6 +16,7 @@ type Artifact struct {
 	Description    string    `json:"description"`
 	Access         string    `json:"access"`
 	ConversationID string    `json:"conversation_id"`
+	Base           string    `json:"base"`
 	Status         string    `json:"status"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
