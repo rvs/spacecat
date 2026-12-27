@@ -133,6 +133,54 @@ func TestAccess(t *testing.T) {
 	}
 }
 
+// One user's Shelley conversations each read for themselves: a thread's
+// version is not read by the page's conversation, which must read it
+// before it publishes over it. The notes it is owed count as its own.
+func TestSeenPerConversation(t *testing.T) {
+	w := newWorld(t)
+	as := func(conv, method, path string, in any) int {
+		t.Helper()
+		return w.do(Viewer{Name: "ann", Agent: true}, false, map[string]string{client.ConversationHeader: conv}, method, path, in, nil).StatusCode
+	}
+	// The thread's version comes as a push does: not as the page's
+	// conversation's.
+	pub := func(conv, body string) int {
+		t.Helper()
+		req := publishRequest{Slug: "doc", Files: onePage("<p>" + body + "</p>")}
+		if conv == "cO" {
+			req.ConversationID = conv
+		}
+		return as(conv, "POST", "/api/artifacts", req)
+	}
+	notes := func(body string) {
+		t.Helper()
+		var owed []client.Notes
+		w.call("ann", "GET", "/api/notes", nil, &owed)
+		w.call("ann", "POST", "/api/notes/done", map[string]any{"id": owed[0].ID, "body": body}, nil)
+	}
+	if got := pub("cO", "one"); got != 200 {
+		t.Fatalf("first: %d", got)
+	}
+	notes("# Notes v1") // v2
+	if got := pub("cO", "two"); got != 200 {
+		t.Fatalf("over its own notes: %d", got)
+	}
+	// A thread reads and publishes v4.
+	as("cT", "GET", "/api/a/ann/doc/files/index.html", nil)
+	if got := pub("cT", "thread"); got != 200 {
+		t.Fatalf("thread: %d", got)
+	}
+	// Notes for v3 land on top of the thread's v4: still not read by cO.
+	notes("# Notes v3") // v5
+	if got := pub("cO", "stale"); got != 409 {
+		t.Fatalf("over the thread's unread version: %d", got)
+	}
+	as("cO", "GET", "/api/a/ann/doc/files/index.html", nil)
+	if got := pub("cO", "carried over"); got != 200 {
+		t.Fatalf("after reading: %d", got)
+	}
+}
+
 func TestVersionsAndConflict(t *testing.T) {
 	w := newWorld(t)
 	w.publish("ann", publishRequest{Slug: "doc", Files: onePage("<p>one</p>")})

@@ -113,7 +113,8 @@ type Record struct {
 }
 
 type Seen struct {
-	ArtifactID int64  `json:"artifact_id"`
-	Principal  string `json:"principal"`
-	Version    int64  `json:"version"`
+	ArtifactID   int64  `json:"artifact_id"`
+	Principal    string `json:"principal"`
+	Conversation string `json:"conversation"`
+	Version      int64  `json:"version"`
 }

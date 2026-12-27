@@ -110,11 +110,11 @@ UPDATE comments SET delivered = TRUE
 WHERE comments.id = ? AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = ?);
 
 -- name: SetSeen :exec
-INSERT INTO seen (artifact_id, principal, version) VALUES (?, ?, ?)
-ON CONFLICT (artifact_id, principal) DO UPDATE SET version = MAX(seen.version, excluded.version);
+INSERT INTO seen (artifact_id, principal, conversation, version) VALUES (?, ?, ?, ?)
+ON CONFLICT (artifact_id, principal, conversation) DO UPDATE SET version = MAX(seen.version, excluded.version);
 
 -- name: GetSeen :one
-SELECT version FROM seen WHERE artifact_id = ? AND principal = ?;
+SELECT version FROM seen WHERE artifact_id = ? AND principal = ? AND conversation = ?;
 
 -- name: SetCommentAsked :exec
 UPDATE comments SET asked = TRUE WHERE id = ?;

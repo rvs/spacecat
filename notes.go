@@ -191,7 +191,17 @@ func (s *Server) handleNotesDone(w http.ResponseWriter, r *http.Request) error {
 		if errors.As(err, &e) && e.Code == "unchanged" {
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		// The notes are the page's conversation's own: they count as read
+		// by it, if it had read what they were added to.
+		o := v
+		o.Conversation = a.ConversationID
+		if hasRead(ctx, q, a, o, latest) != nil {
+			return nil
+		}
+		return q.SetSeen(ctx, sharedb.SetSeenParams{ArtifactID: a.ID, Principal: v.Name, Conversation: a.ConversationID, Version: version})
 	})
 	if err != nil {
 		return err
