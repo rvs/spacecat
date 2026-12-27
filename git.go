@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,6 +203,8 @@ func (s *Server) handleGitReceivePack(w http.ResponseWriter, r *http.Request) er
 func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, c pushCommand) (n int64, warnings []string, err error) {
 	rp := s.store.repo(*a)
 	var m meta
+	var site *url.URL
+	var view map[string][]byte // what the reader opens
 	err = s.store.tx(ctx, func(q *sharedb.Queries, _ *sql.Tx) error {
 		if *a, err = q.GetArtifact(ctx, sharedb.GetArtifactParams{Owner: a.Owner, Slug: a.Slug}); err != nil {
 			return err
@@ -219,8 +222,15 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 		if m, err = rp.checkPush(ctx, c.new, latest.Commit, v); err != nil {
 			return err
 		}
-		if _, err := parseBase(m.Base); err != nil {
+		if site, err = parseBase(m.Base); err != nil {
 			return err
+		}
+		files, err := rp.contents(ctx, c.new)
+		if err != nil {
+			return err
+		}
+		if view, err = packSite(files); err != nil {
+			return errf(400, "bad_request", "%v", err)
 		}
 		a.Title, a.Description, a.Base = m.Title, m.Description, m.Base
 		n, err = s.accept(ctx, q, a, v, latest, c.new)
@@ -229,9 +239,7 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 	if err != nil {
 		return 0, nil, err
 	}
-	files, err := rp.contents(ctx, c.new)
-	site, _ := parseBase(m.Base)
-	return n, lint(served(files, site), m.Description), err
+	return n, lint(served(view, site), m.Description), nil
 }
 
 // readPkt reads one pkt-line; "" is a flush.
