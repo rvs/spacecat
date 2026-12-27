@@ -221,3 +221,35 @@ UPDATE comments SET conversation_id = ? WHERE id = ?;
 -- name: IsThreadConversation :one
 -- Whether the conversation works on one of the page's threads.
 SELECT EXISTS (SELECT 1 FROM comments WHERE artifact_id = ? AND conversation_id = ? AND parent_id IS NULL);
+
+-- name: AskNotes :exec
+-- The page's conversation published version: notes are asked for it, and
+-- no longer for the versions before.
+INSERT INTO notes (artifact_id, version) VALUES (?, ?);
+
+-- name: SupersedeNotes :exec
+UPDATE notes SET done = TRUE WHERE artifact_id = ? AND version < ?;
+
+-- name: ListNotes :many
+-- The notes the owner's Shelley is to start or bring.
+SELECT n.*, a.owner, a.slug, a.title, a.conversation_id AS page_conversation_id
+FROM notes n JOIN artifacts a ON a.id = n.artifact_id
+WHERE a.owner = ? AND NOT n.done AND a.conversation_id != ''
+ORDER BY n.id;
+
+-- name: GetNotes :one
+SELECT n.* FROM notes n JOIN artifacts a ON a.id = n.artifact_id WHERE n.id = ? AND a.owner = ?;
+
+-- name: StartNotes :exec
+UPDATE notes SET conversation_id = ? WHERE id = ? AND conversation_id = '';
+
+-- name: FinishNotes :exec
+UPDATE notes SET done = TRUE, failed = ? WHERE id = ?;
+
+-- name: LatestNotes :one
+SELECT * FROM notes WHERE artifact_id = ? ORDER BY version DESC, id DESC LIMIT 1;
+
+-- name: NotesConversation :one
+-- The side conversation of the newest notes asked for up to the version.
+SELECT CAST(COALESCE((SELECT conversation_id FROM notes
+  WHERE artifact_id = ? AND version <= ? AND conversation_id != '' ORDER BY version DESC LIMIT 1), '') AS TEXT);

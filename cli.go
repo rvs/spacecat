@@ -345,7 +345,7 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 
 	case "deliver":
 		shelley := fl.String("shelley", "shelley", "the shelley command")
-		threads := fl.Bool("threads", false, "give each thread a conversation of its own, in a clone of the page (needs a Shelley with `client page-thread`)")
+		threads := fl.Bool("threads", false, "give each thread a conversation of its own, in a clone of the page")
 		if err := need(parse(), 0, "[-threads] [-shelley COMMAND]"); err != nil {
 			return err
 		}

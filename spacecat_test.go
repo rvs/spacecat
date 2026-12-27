@@ -1315,19 +1315,14 @@ func TestBrief(t *testing.T) {
 		t.Errorf("brief: %s", body)
 	}
 
-	// A Shelley publishing from its conversation is told to keep a brief.
-	brief := func(a artifactJSON) bool {
-		return slices.ContainsFunc(a.Warnings, func(w string) bool { return strings.Contains(w, "AGENTS.md") })
+	// A version published without a brief keeps the page's; one with a
+	// brief brings its own.
+	w.publish("ann", publishRequest{Slug: "doc", Files: map[string][]byte{"plan.html": []byte("<p>v2</p>")}})
+	if body := get("/c/@ann/doc/2/AGENTS.md"); !strings.Contains(body, "Why this page exists.") {
+		t.Errorf("v2's brief: %s", body)
 	}
-	if a, _ := w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: map[string][]byte{"plan.html": []byte("<p>v2</p>")}}); !brief(a) {
-		t.Errorf("no word of the brief: %v", a.Warnings)
-	}
-	if a, _ := w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: map[string][]byte{"plan.html": []byte("<p>v3</p>"), "AGENTS.md": []byte("# Brief")}}); brief(a) {
-		t.Errorf("warned with a brief: %v", a.Warnings)
-	}
-	if a, _ := w.publish("ann", publishRequest{Slug: "other", Files: onePage("<p>x</p>")}); brief(a) {
-		t.Errorf("warned with no conversation: %v", a.Warnings)
-	}
+	w.publish("ann", publishRequest{Slug: "doc", Files: map[string][]byte{"plan.html": []byte("<p>v3</p>"), "AGENTS.md": []byte("# Brief")}})
+	w.publish("ann", publishRequest{Slug: "other", Files: onePage("<p>x</p>")})
 
 	// The page says it has a brief, and editors edit it in place: a new
 	// version with the page as it was.
@@ -1353,7 +1348,7 @@ func TestBrief(t *testing.T) {
 		t.Fatalf("edit: %d", got)
 	}
 	var vs []versionJSON
-	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); len(vs) != 4 || vs[0].Author != "cat" || vs[0].Message != "Edited the brief" || !slices.Equal(vs[0].Files, []string{"AGENTS.md", "plan.html"}) {
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); len(vs) != 4 || vs[0].Author != "cat" || vs[0].Message != "Edited the notes for agents" || !slices.Equal(vs[0].Files, []string{"AGENTS.md", "plan.html"}) {
 		t.Fatalf("versions: %+v", vs[0])
 	}
 	if body := get("/c/@ann/doc/4/AGENTS.md") + get("/c/@ann/doc/4/"); !strings.Contains(body, "Now with scope.") || !strings.Contains(body, "v3") {
@@ -1513,5 +1508,157 @@ func TestThreadVersions(t *testing.T) {
 		if _, res := w.publish("ann", publishRequest{Slug: c.slug, Thread: c.thread, Files: onePage("<p>four</p>")}); res.StatusCode != c.want {
 			t.Errorf("thread %d on %s: %d, want %d", c.thread, c.slug, res.StatusCode, c.want)
 		}
+	}
+}
+
+// A version the page's conversation publishes asks it for the page's notes
+// for agents. Its Shelley (deliver) starts a side conversation for them, and
+// brings the answer, which becomes AGENTS.md in the next version; comments
+// carry that side conversation, so whoever answers them can ask it how the
+// page came about.
+func TestNotes(t *testing.T) {
+	w := newWorld(t)
+	pub := func(conv, body string) {
+		t.Helper()
+		if _, res := w.publish("ann", publishRequest{Slug: "doc", ConversationID: conv, Files: onePage("<p>" + body + "</p>")}); res.StatusCode != 200 {
+			t.Fatalf("publish %s: %d", body, res.StatusCode)
+		}
+	}
+	owed := func() (out []client.Notes) {
+		t.Helper()
+		w.call("ann", "GET", "/api/notes", nil, &out)
+		return out
+	}
+	started := func(id int64, conv string) {
+		t.Helper()
+		if res := w.call("ann", "POST", "/api/notes/started", map[string]any{"id": id, "notes_conversation_id": conv}, nil); res.StatusCode != 204 {
+			t.Fatalf("started: %d", res.StatusCode)
+		}
+	}
+	done := func(id int64, body string) (got struct {
+		Version int64
+		Failed  string
+	}) {
+		t.Helper()
+		w.call("ann", "POST", "/api/notes/done", map[string]any{"id": id, "body": body}, &got)
+		return got
+	}
+	art := func() (a artifactJSON) {
+		w.call("ann", "GET", "/api/a/ann/doc", nil, &a)
+		return a
+	}
+	agentsMD := func(version int64) string {
+		return w.get("ann", fmt.Sprintf("/api/a/ann/doc/files/AGENTS.md?version=%d", version))
+	}
+
+	pub("cO", "one")
+	n := owed()
+	if len(n) != 1 || n[0].Version != 1 || n[0].ConversationID != "cO" || n[0].NotesConversationID != "" || n[0].Brief != "" || n[0].URL != "https://share.test/@ann/doc" {
+		t.Fatalf("owed: %+v", n)
+	}
+	has(t, n[0].Question(), "/btw ", "@ann/doc", "version 1", "AGENTS.md verbatim", "# doc: notes for agents", "## Do not change")
+	if a := art(); a.Notes == nil || !a.Notes.Writing {
+		t.Fatalf("while asked: %+v", a.Notes)
+	}
+	if res := w.do(Viewer{Name: "ann"}, false, nil, "GET", "/api/notes", nil, nil); res.StatusCode != 403 {
+		t.Errorf("a person lists notes: %d", res.StatusCode)
+	}
+	// deliver waits on its inbox; notes to ask for end the wait at once.
+	var none []client.Mention
+	w.call("ann", "GET", "/api/inbox?wait=55", nil, &none)
+
+	for name, c := range map[string]struct {
+		user, path string
+		in         any
+		want       int
+	}{
+		"another's":         {"cat", "/api/notes/started", map[string]any{"id": n[0].ID, "notes_conversation_id": "cX"}, 404},
+		"no conversation":   {"ann", "/api/notes/started", map[string]any{"id": n[0].ID}, 400},
+		"not JSON":          {"ann", "/api/notes/done", "x", 400},
+		"a person's answer": {"", "/api/notes/done", map[string]any{"id": n[0].ID, "body": "# x"}, 403},
+	} {
+		v := Viewer{Name: c.user, Agent: true}
+		if c.user == "" {
+			v = Viewer{Name: "ann"}
+		}
+		if res := w.do(v, false, nil, "POST", c.path, c.in, nil); res.StatusCode != c.want {
+			t.Errorf("%s: %d, want %d", name, res.StatusCode, c.want)
+		}
+	}
+	started(n[0].ID, "cP1")
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	w.do(Viewer{Name: "cat"}, true, map[string]string{"Sec-Fetch-Site": "same-origin"}, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley shorter"}, nil)
+	var got []client.Mention
+	w.call("ann", "GET", "/api/inbox", nil, &got)
+	if len(got) != 1 || got[0].Notes != "cP1" {
+		t.Fatalf("a comment: %+v", got)
+	}
+	has(t, got[0].ThreadText(), "shelley client chat -c cP1", "AGENTS.md")
+
+	// An answer that is not the file is refused, and the page says so.
+	if d := done(n[0].ID, "Here are the notes:\n# doc"); d.Version != 0 || !strings.Contains(d.Failed, "not the file") {
+		t.Fatalf("a chatty answer: %+v", d)
+	}
+	if a := art(); a.Version != 1 || a.Notes == nil || a.Notes.Writing || !strings.Contains(a.Notes.Failed, "not the file") {
+		t.Fatalf("after a refused answer: v%d %+v", a.Version, a.Notes)
+	}
+	if len(owed()) != 0 {
+		t.Fatal("refused notes are still owed")
+	}
+
+	// Asked again at the next version; the answer lands as it is.
+	pub("cO", "two")
+	n = owed()
+	started(n[0].ID, "cP2")
+	notes := "# doc: notes for agents\n\n## What it is for\nA test.  \n"
+	if d := done(n[0].ID, notes); d.Version != 3 || d.Failed != "" {
+		t.Fatalf("notes: %+v", d)
+	}
+	if a := art(); !a.Brief || a.Notes != nil || agentsMD(3) != notes {
+		t.Fatalf("v3: %+v %q", a, agentsMD(3))
+	}
+	var vs []versionJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); vs[0].Message != "Notes for agents, on version 2" || !vs[0].Agent {
+		t.Fatalf("the notes' version: %+v", vs[0])
+	}
+	if d := done(n[0].ID, notes); d.Version != 0 {
+		t.Fatalf("brought twice: %+v", d)
+	}
+
+	// Publishing without AGENTS.md keeps it; the new ask sees it. Asking
+	// anew drops what was owed before.
+	pub("cO", "four")
+	if agentsMD(4) != notes {
+		t.Fatalf("v4 lost the notes: %q", agentsMD(4))
+	}
+	four := owed()[0]
+	if four.Brief != notes {
+		t.Fatalf("asked without the notes: %+v", four)
+	}
+	has(t, four.Question(), "now reads", "A test.")
+	pub("cO", "five")
+	if n = owed(); len(n) != 1 || n[0].Version != 5 {
+		t.Fatalf("owed: %+v", n)
+	}
+	if d := done(four.ID, notes+"more\n"); d.Version != 0 {
+		t.Fatalf("superseded notes landed: %+v", d)
+	}
+	// Notes someone changed since are theirs.
+	started(n[0].ID, "cP5")
+	w.do(Viewer{Name: "ann"}, false, nil, "PUT", "/api/a/ann/doc/brief", map[string]any{"version": 5, "body": "# mine\n"}, nil)
+	if d := done(n[0].ID, notes+"more\n"); d.Version != 0 || agentsMD(6) != "# mine\n" {
+		t.Fatalf("notes over an edit: %+v", d)
+	}
+
+	// No notes are asked of a person's version, a draft, or another conversation's.
+	w.do(Viewer{Name: "ann"}, false, nil, "POST", "/api/artifacts", publishRequest{Slug: "doc", Files: onePage("<p>seven</p>")}, nil)
+	w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Draft: true, Files: onePage("<p>draft</p>")})
+	w.publish("cat", publishRequest{Owner: "ann", Slug: "doc", ConversationID: "cC", Files: onePage("<p>cat</p>")})
+	if n := owed(); len(n) != 0 {
+		t.Fatalf("owed: %+v", n)
+	}
+	w.do(Viewer{Name: "cat"}, true, map[string]string{"Sec-Fetch-Site": "same-origin"}, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley later"}, nil)
+	if w.call("ann", "GET", "/api/inbox", nil, &got); got[len(got)-1].Notes != "cP5" {
+		t.Fatalf("a later comment: %+v", got)
 	}
 }

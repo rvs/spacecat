@@ -51,9 +51,6 @@ var pageTagAfter = []*regexp.Regexp{
 // the page, and never the page itself.
 const briefFile = "AGENTS.md"
 
-// noBrief is the warning for a page its Shelley published without a brief.
-const noBrief = "No AGENTS.md. Publish the page's brief beside it, for whoever works on the page next (the Shelley answering a comment thread starts from it): what the page is for, the key context, the decisions made and why, how to work on it, and what is out of scope."
-
 // entry picks the file a version opens with.
 func entry(names []string) string {
 	if isSite(names) {
@@ -301,7 +298,7 @@ func (s *Server) handleBrief(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		files[briefFile] = []byte(req.Body)
-		commit, err := repo.propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, "Edited the brief", threadMark{}, time.Now())
+		commit, err := repo.propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, "Edited the notes for agents", origin{}, time.Now())
 		if err != nil {
 			return err
 		}

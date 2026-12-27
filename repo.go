@@ -39,30 +39,30 @@ type version struct {
 	Agent     bool // made by the author's Shelley
 	Message   string
 	CreatedAt time.Time
-	threadMark
+	origin
 }
 
-// threadMark is what a version made for a comment thread says of it, in
-// its commit's trailers.
-type threadMark struct {
+// origin is where a version came from, as its commit's trailers say: the
+// comment thread it answers.
+type origin struct {
 	Thread              int64  `json:"thread,omitempty"`
 	AskedBy             string `json:"asked_by,omitempty"`
 	ShelleyConversation string `json:"shelley_conversation,omitempty"`
 }
 
-func markOf(trailers map[string]string) threadMark {
+func markOf(trailers map[string]string) origin {
 	n, _ := strconv.ParseInt(trailers["thread"], 10, 64)
-	return threadMark{n, trailers["asked-by"], trailers["shelley-conversation"]}
+	return origin{n, trailers["asked-by"], trailers["shelley-conversation"]}
 }
 
 // lines are the trailers that write it.
-func (m threadMark) lines() []string {
-	if m.Thread == 0 {
-		return nil
-	}
-	out := []string{fmt.Sprintf("Thread: %d", m.Thread), "Asked-by: " + m.AskedBy}
-	if m.ShelleyConversation != "" {
-		out = append(out, "Shelley-Conversation: "+m.ShelleyConversation)
+func (m origin) lines() []string {
+	var out []string
+	if m.Thread != 0 {
+		out = append(out, fmt.Sprintf("Thread: %d", m.Thread), "Asked-by: "+m.AskedBy)
+		if m.ShelleyConversation != "" {
+			out = append(out, "Shelley-Conversation: "+m.ShelleyConversation)
+		}
 	}
 	return out
 }
@@ -112,7 +112,7 @@ func (r repo) run(ctx context.Context, stdin io.Reader, stdout io.Writer, env []
 // checkPush says whether commit, pushed by v, may follow parent ("" for
 // none) as the next version, and returns the title and description it
 // gives the page, and what its trailers say of a thread.
-func (r repo) checkPush(ctx context.Context, commit, parent string, v Viewer) (m meta, mark threadMark, err error) {
+func (r repo) checkPush(ctx context.Context, commit, parent string, v Viewer) (m meta, mark origin, err error) {
 	raw, err := r.git(ctx, nil, nil, "cat-file", "commit", commit)
 	if err != nil {
 		return m, mark, errf(400, "bad_request", "%s is not a commit.", commit)
@@ -219,7 +219,7 @@ func (r repo) versions(ctx context.Context) ([]version, error) {
 			return nil, err
 		}
 		msg, tr := splitMessage(f[3])
-		vs = append(vs, version{Number: int64(i + 1), Commit: f[0], Author: f[1], Agent: tr["via"] == "Shelley", Message: msg, CreatedAt: when, threadMark: markOf(tr)})
+		vs = append(vs, version{Number: int64(i + 1), Commit: f[0], Author: f[1], Agent: tr["via"] == "Shelley", Message: msg, CreatedAt: when, origin: markOf(tr)})
 	}
 	return vs, nil
 }
@@ -249,7 +249,7 @@ func (r repo) file(ctx context.Context, commit, path string) (data []byte, ok bo
 
 // propose writes files as a commit on top of parent ("" for the first) and
 // returns it. Nothing points at the commit until advance accepts it.
-func (r repo) propose(ctx context.Context, parent string, files map[string][]byte, m meta, author Viewer, message string, mark threadMark, when time.Time) (string, error) {
+func (r repo) propose(ctx context.Context, parent string, files map[string][]byte, m meta, author Viewer, message string, mark origin, when time.Time) (string, error) {
 	if !r.exists() {
 		if err := os.MkdirAll(filepath.Dir(string(r)), 0o700); err != nil {
 			return "", err
@@ -295,11 +295,11 @@ func (r repo) propose(ctx context.Context, parent string, files map[string][]byt
 }
 
 // reproposes an old commit's tree as a new commit on top of parent.
-func (r repo) repropose(ctx context.Context, parent, old string, author Viewer, message string, mark threadMark) (string, error) {
+func (r repo) repropose(ctx context.Context, parent, old string, author Viewer, message string, mark origin) (string, error) {
 	return r.commitTree(ctx, old+"^{tree}", parent, author, message, mark, time.Now())
 }
 
-func (r repo) commitTree(ctx context.Context, tree, parent string, author Viewer, message string, mark threadMark, when time.Time) (string, error) {
+func (r repo) commitTree(ctx context.Context, tree, parent string, author Viewer, message string, mark origin, when time.Time) (string, error) {
 	if message == "" {
 		message = "Published"
 	}

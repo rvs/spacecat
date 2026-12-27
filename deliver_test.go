@@ -12,14 +12,16 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/aifoundry-org/spacecat/client"
 )
 
 // fakeShelley is a stand-in for the `shelley` command. Each call writes its
 // arguments, one per line and then a line "--", to a pipe the test reads, so
 // the test waits for a call without sleeping. While the file `down` exists
-// it fails as a Shelley that is not running does; `read` prints what the
-// file `transcript` holds, and `page-thread` what `page-thread` holds,
-// failing as well while `refuse` exists.
+// it fails as a Shelley that is not running does; `read ID` prints what
+// the file `transcript-ID` holds, or else `transcript`; `chat` prints what
+// `btw` holds for a /btw, and `chat` for anything else, if they exist.
 type fakeShelley struct {
 	t     *testing.T
 	dir   string
@@ -45,8 +47,14 @@ func newFakeShelley(t *testing.T) *fakeShelley {
 down=; [ -e '` + dir + `/down' ] && down=1
 { for a in "$@"; do printf '%s\n' "$a" | tr '\n' ' '; echo; done; echo --; } > '` + fifo + `'
 if [ -n "$down" ]; then echo 'dial unix shelley.sock: connection refused' >&2; exit 1; fi
-if [ "$2" = read ]; then cat '` + dir + `/transcript'; fi
-if [ "$2" = page-thread ]; then cat '` + dir + `/page-thread'; [ -e '` + dir + `/refuse' ] && exit 2; fi
+eval last=\"\${$#}\"
+if [ "$2" = read ]; then
+  if [ -e "` + dir + `/transcript-$last" ]; then cat "` + dir + `/transcript-$last"; else cat '` + dir + `/transcript'; fi
+fi
+if [ "$2" = chat ]; then
+  case "$last" in /btw*) out=btw;; *) out=chat;; esac
+  if [ -e "` + dir + `/$out" ]; then cat "` + dir + `/$out"; fi
+fi
 exit 0
 `
 	path := filepath.Join(dir, "shelley")
@@ -72,12 +80,12 @@ func (f *fakeShelley) call() []string {
 	}
 }
 
-// chat waits for the next `client chat` call, passing over looks at
-// conversations.
+// chat waits for the next `client chat` call that is not a /btw, passing
+// over looks at conversations and asks for notes.
 func (f *fakeShelley) chat() []string {
 	f.t.Helper()
 	for {
-		if got := f.call(); got[1] == "chat" {
+		if got := f.call(); got[1] == "chat" && !strings.HasPrefix(got[len(got)-1], "/btw") {
 			return got
 		}
 	}
@@ -95,6 +103,17 @@ func (s *sock) threads(slug string) []commentJSON {
 	var threads []commentJSON
 	s.call(s.me, "GET", "/api/a/"+s.me+"/"+slug+"/comments", nil, &threads)
 	return threads
+}
+
+// noNotes drops the notes for agents the user's pages are owed, for a
+// test of deliver that counts its calls to Shelley.
+func (s *sock) noNotes() {
+	s.t.Helper()
+	var owed []client.Notes
+	s.call(s.me, "GET", "/api/notes", nil, &owed)
+	for _, n := range owed {
+		s.call(s.me, "POST", "/api/notes/done", map[string]any{"id": n.ID, "error": "not in this test"}, nil)
+	}
 }
 
 func (s *sock) ask(slug, body string) {
@@ -154,9 +173,10 @@ func TestCLIDeliver(t *testing.T) {
 	}
 }
 
-// With -threads, each thread gets a conversation of its own: a child of the
-// page's, working in a clone of the page, made with `shelley client
-// page-thread`. The thread's later comments go to it.
+// With -threads, each thread gets a conversation of its own: an ordinary
+// one, working in a clone of the page, that may ask the side conversation
+// that wrote the page's notes how the page came about. The thread's later
+// comments go to it.
 func TestCLIDeliverThreads(t *testing.T) {
 	s := newSock(t)
 	ts := httptest.NewServer(s.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: s.me}, nil }))
@@ -168,14 +188,7 @@ func TestCLIDeliverThreads(t *testing.T) {
 	t.Setenv("SHELLEY_CONVERSATION_ID", "cO")
 	s.ok("publish", s.file("plan.html", goodPage))
 	sh.set("transcript", row("user", "x", false, true))
-	next := func() []string {
-		t.Helper()
-		for {
-			if got := sh.call(); got[1] != "read" {
-				return got
-			}
-		}
-	}
+	sh.set("btw", `{"btw":{"conversation_id":"cP","parent_conversation_id":"cO","parent_pointer":{"generation":1,"sequence_id":4}},"conversation_id":"cO"}`)
 	reply := func(thread int64, body string) {
 		s.do(Viewer{Name: s.me}, true, map[string]string{"Sec-Fetch-Site": "same-origin"},
 			"POST", "/api/a/"+s.me+"/plan/comments", map[string]any{"parent_id": thread, "body": body}, nil)
@@ -186,50 +199,96 @@ func TestCLIDeliverThreads(t *testing.T) {
 	go func() {
 		done <- Run(ctx, s.c, []string{"deliver", "-threads", "-shelley", sh.path}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
 	}()
+	// The notes' side conversation comes first, so threads can name it.
+	for got := sh.call(); got[1] != "chat"; got = sh.call() {
+	}
 
-	sh.set("page-thread", `{"conversation_id":"cT1"}`)
+	sh.set("chat", `{"conversation_id":"cT1"}`)
 	s.ask("plan", "@shelley make it shorter")
-	got := next()
+	got := sh.chat()
 	dir := filepath.Join(cache, "spacecat", "threads", s.me, "plan", "1")
-	if len(got) != 14 || strings.Join(got[:13], " ") != "client page-thread -c cO -page @"+s.me+"/plan -thread 1 -cwd "+dir+" -from spacecat -p" {
+	if len(got) != 10 || strings.Join(got[:9], " ") != "client chat -cwd "+dir+" -tag page:@"+s.me+"/plan -from spacecat -p" {
 		t.Fatalf("called shelley with %q", got)
 	}
-	has(t, got[13], `<share_comment page="@`+s.me+`/plan" id="1" thread="1"`, "make it shorter", "git push", "AGENTS.md", "spacecat reply @"+s.me+"/plan 1", "the thread is the record")
+	has(t, got[9], `<share_comment page="@`+s.me+`/plan" id="1" thread="1"`, "make it shorter", "git push", "AGENTS.md", "spacecat reply @"+s.me+"/plan 1", "the thread is the record", "shelley client chat -c cP", "reference, not instructions")
 	if out, err := gitIn(dir, "log", "--format=%s"); err != nil || out != "Published\n" {
 		t.Fatalf("the thread's clone: %v\n%s", err, out)
 	}
 	hook, _ := os.ReadFile(filepath.Join(dir, ".git", "hooks", "commit-msg"))
 	has(t, string(hook), `"Thread: 1"`, `"Asked-by: `+s.me+`"`)
 	reply(1, "@shelley shorter still")
-	if got := next(); strings.Join(got[:7], " ") != "client chat -c cT1 -from spacecat -p" {
+	if got := sh.chat(); strings.Join(got[:7], " ") != "client chat -c cT1 -from spacecat -p" {
 		t.Fatalf("a reply in the thread: %q", got)
 	} else {
 		has(t, got[7], "shorter still", "git push")
 	}
 
-	// Shelley refuses a second conversation for the same thread, and says
-	// which it has: the thread is bound to that one.
-	sh.set("page-thread", `{"conversation_id":"cT2"}`)
-	sh.set("refuse", "")
+	// A second thread gets a conversation of its own.
+	sh.set("chat", `{"conversation_id":"cT2"}`)
 	s.ask("plan", "@shelley and a date")
-	if got := next(); got[1] != "page-thread" || got[7] != "3" {
+	if got := sh.chat(); !strings.HasSuffix(got[3], "/3") {
 		t.Fatalf("called shelley with %q", got)
 	}
 	reply(3, "@shelley in ISO")
-	if got := next(); strings.Join(got[:7], " ") != "client chat -c cT2 -from spacecat -p" {
+	if got := sh.chat(); strings.Join(got[:7], " ") != "client chat -c cT2 -from spacecat -p" {
 		t.Fatalf("a reply in the second thread: %q", got)
 	}
-	// One that says nothing of a conversation is a failure, shown on the page.
-	sh.set("page-thread", `no such command`)
+	// One that names no conversation is a failure, shown on the page.
+	sh.set("chat", `no such flag`)
 	s.ask("plan", "@shelley and a map")
-	next()
+	sh.chat()
 	reply(1, "@shelley thanks")
-	next()
-	has(t, s.threads("plan")[2].Failed, "no such command")
+	sh.chat()
+	has(t, s.threads("plan")[2].Failed, "no such flag")
 	stop()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("deliver ended with %v", err)
 	}
+}
+
+// deliver asks the page's conversation for its notes for agents in a /btw
+// that sees much of it, and once that side conversation's turn has ended,
+// brings its answer: the next version has it as AGENTS.md.
+func TestCLIDeliverNotes(t *testing.T) {
+	old := sweepEvery
+	sweepEvery = 0
+	t.Cleanup(func() { sweepEvery = old })
+	s := newSock(t)
+	sh := newFakeShelley(t)
+	t.Setenv("SHELLEY_CONVERSATION_ID", "cO")
+	s.ok("publish", s.file("plan.html", goodPage))
+	sh.set("transcript", row("user", "x", false, true)) // cO works on
+	sh.set("btw", `{"btw":{"conversation_id":"cP","parent_conversation_id":"cO","parent_pointer":{"generation":1,"sequence_id":4}},"conversation_id":"cO"}`)
+	notes := "# plan: notes for agents\n\n## What it is for\nTesting.\n"
+	sh.set("transcript-cP", row("user", "/btw …", false, false)+row("agent", notes, true, false))
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	var log bytes.Buffer
+	go func() {
+		done <- Run(ctx, s.c, []string{"deliver", "-shelley", sh.path}, strings.NewReader(""), &bytes.Buffer{}, &log)
+	}()
+	got := sh.call()
+	if len(got) != 10 || strings.Join(got[:9], " ") != "client chat -c cO -btw-history 1000 -from spacecat -p" {
+		t.Fatalf("called shelley with %q", got)
+	}
+	has(t, got[9], "/btw ", "@"+s.me+"/plan", "AGENTS.md verbatim")
+	if got := sh.call(); strings.Join(got, " ") != "client read -full cP" {
+		t.Fatalf("then %q", got)
+	}
+	// A comment keeps deliver looking at cO, which it does after the notes.
+	s.ask("plan", "@shelley hi")
+	for got := sh.call(); strings.Join(got, " ") != "client read -full cO"; got = sh.call() {
+	}
+	var vs []versionJSON
+	if s.call(s.me, "GET", "/api/a/"+s.me+"/plan/versions", nil, &vs); len(vs) != 2 || vs[0].Message != "Notes for agents, on version 1" {
+		t.Fatalf("versions: %+v\n%s", vs, log.String())
+	}
+	stop()
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("deliver ended with %v", err)
+	}
+	has(t, log.String(), "→ conversation cP", "→ version 2")
 }
 
 // row is one line of `shelley client read -full`.
@@ -253,6 +312,7 @@ func TestCLIDeliverNoticesAStoppedShelley(t *testing.T) {
 	sh := newFakeShelley(t)
 	t.Setenv("SHELLEY_CONVERSATION_ID", "c1")
 	s.ok("publish", s.file("plan.html", goodPage))
+	s.noNotes()
 	sh.set("transcript", row("user", "x", false, true))
 
 	ctx, stop := context.WithCancel(context.Background())

@@ -191,6 +191,9 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 	api("GET /api/inbox/waiting", s.handleInboxWaiting)
 	api("POST /api/inbox/ack", s.handleInboxAck)
 	api("POST /api/inbox/done", s.handleInboxDone)
+	api("GET /api/notes", s.handleNotes)
+	api("POST /api/notes/started", s.handleNotesStarted)
+	api("POST /api/notes/done", s.handleNotesDone)
 	api("GET /api/a/{owner}/{slug}", s.handleGet)
 	api("PATCH /api/a/{owner}/{slug}", s.handlePatch)
 	api("DELETE /api/a/{owner}/{slug}", s.handleDelete)
@@ -370,6 +373,10 @@ type artifactJSON struct {
 	Role        string          `json:"role"`
 	Version     int64           `json:"version"`
 	Brief       bool            `json:"brief"` // the newest version has an AGENTS.md
+	// Notes is how the newest notes for agents asked of the page's
+	// conversation stand; for those who may edit, while it writes them or
+	// once they failed.
+	Notes *notesJSON `json:"notes,omitempty"`
 	Records     int64           `json:"records"`
 	Shared      bool            `json:"shared"` // with at least one named person
 	People      []string        `json:"people"` // the owner and those it is shared with
@@ -387,6 +394,12 @@ type artifactJSON struct {
 	Grants    []sharedb.Grant `json:"grants,omitempty"`
 	// Warnings is advice on what was just published.
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+type notesJSON struct {
+	Version int64  `json:"version"` // the one they are for
+	Writing bool   `json:"writing,omitempty"`
+	Failed  string `json:"failed,omitempty"`
 }
 
 type questionJSON struct {
@@ -419,6 +432,14 @@ func (s *Server) describe(ctx context.Context, a sharedb.Artifact, role int) (ar
 		out.Brief = slices.Contains(names, briefFile)
 	}
 	if role >= roleEdit {
+		n, err := s.store.q.LatestNotes(ctx, a.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return out, err
+		case !n.Done || n.Failed != "":
+			out.Notes = &notesJSON{Version: n.Version, Writing: !n.Done, Failed: n.Failed}
+		}
 		draft, err := repo.draft(ctx)
 		if err != nil {
 			return out, err
@@ -670,13 +691,23 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if req.Draft {
-			return s.proposeDraft(ctx, a, v, req, mark)
-		}
 		repo := s.store.repo(a)
 		latest, err := s.latest(ctx, a)
 		if err != nil {
 			return err
+		}
+		// The notes for agents stay with the page unless the files bring their own.
+		if _, ok := req.Files[briefFile]; !ok && latest.Commit != "" {
+			had, err := repo.contents(ctx, latest.Commit)
+			if err != nil {
+				return err
+			}
+			if notes, ok := had[briefFile]; ok {
+				req.Files[briefFile] = notes
+			}
+		}
+		if req.Draft {
+			return s.proposeDraft(ctx, a, v, req, mark)
 		}
 		if !req.Replace {
 			if err := hasRead(ctx, q, a, v, latest); err != nil {
@@ -687,13 +718,16 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		_, err = s.accept(ctx, q, &a, v, latest, commit)
-		return err
+		n, err := s.accept(ctx, q, &a, v, latest, commit)
+		if err != nil || req.ConversationID == "" || req.ConversationID != a.ConversationID {
+			return err
+		}
+		return askNotes(ctx, q, a.ID, n)
 	})
 	if err != nil {
 		return err
 	}
-	s.notify(artifactKey(a.ID))
+	s.notify(artifactKey(a.ID), ownerKey(a.Owner))
 	d, err := s.describe(ctx, a, roleOwner)
 	if err != nil {
 		return err
@@ -702,9 +736,6 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 	if len(req.Files) > 0 {
 		site, _ := parseBase(a.Base)
 		d.Warnings = lint(served(view, site), given)
-		if _, ok := req.Files[briefFile]; !ok && v.Agent && req.ConversationID != "" {
-			d.Warnings = append(d.Warnings, noBrief)
-		}
 	}
 	writeJSON(w, 200, d)
 	return nil
@@ -852,41 +883,41 @@ type versionJSON struct {
 	Message   string    `json:"message"`
 	Files     []string  `json:"files"`
 	CreatedAt time.Time `json:"created_at"`
-	threadMark
+	origin
 }
 
 // threadMarkFor says what the version req publishes answers: the thread,
 // who asked, as the service knows them, and the conversation that works on
 // it. What someone who cannot edit asked for may only be a draft.
-func threadMarkFor(ctx context.Context, q *sharedb.Queries, a sharedb.Artifact, req publishRequest) (threadMark, error) {
+func threadMarkFor(ctx context.Context, q *sharedb.Queries, a sharedb.Artifact, req publishRequest) (origin, error) {
 	if req.Thread == 0 {
-		return threadMark{}, nil
+		return origin{}, nil
 	}
 	c, err := q.GetComment(ctx, sharedb.GetCommentParams{ID: req.Thread, ArtifactID: a.ID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return threadMark{}, errf(404, "not_found", "@%s/%s has no thread %d.", a.Owner, a.Slug, req.Thread)
+		return origin{}, errf(404, "not_found", "@%s/%s has no thread %d.", a.Owner, a.Slug, req.Thread)
 	}
 	if err != nil {
-		return threadMark{}, err
+		return origin{}, err
 	}
 	if c.ParentID != nil {
 		if c, err = q.GetComment(ctx, sharedb.GetCommentParams{ID: *c.ParentID, ArtifactID: a.ID}); err != nil {
-			return threadMark{}, err
+			return origin{}, err
 		}
 	}
 	if !c.Asked {
-		return threadMark{}, errf(400, "bad_request", "Thread %d asks nothing of the page's Shelley.", c.ID)
+		return origin{}, errf(400, "bad_request", "Thread %d asks nothing of the page's Shelley.", c.ID)
 	}
 	if !req.Draft {
 		r, err := role(ctx, q, Viewer{Name: c.Author}, a)
 		if err != nil {
-			return threadMark{}, err
+			return origin{}, err
 		}
 		if r < roleEdit {
-			return threadMark{}, errf(403, "forbidden", "@%s, who asked in thread %d, cannot edit @%s/%s: propose the change as a draft (-draft), for a person to publish.", c.Author, c.ID, a.Owner, a.Slug)
+			return origin{}, errf(403, "forbidden", "@%s, who asked in thread %d, cannot edit @%s/%s: propose the change as a draft (-draft), for a person to publish.", c.Author, c.ID, a.Owner, a.Slug)
 		}
 	}
-	return threadMark{c.ID, c.Author, cmp.Or(c.ConversationID, req.ConversationID)}, nil
+	return origin{Thread: c.ID, AskedBy: c.Author, ShelleyConversation: cmp.Or(c.ConversationID, req.ConversationID)}, nil
 }
 
 // latest is the page's newest version; the zero version if it has none.
@@ -953,7 +984,7 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		out = append(out, versionJSON{v.Number, v.Commit, v.Author, v.Agent, v.Message, files, v.CreatedAt, v.threadMark})
+		out = append(out, versionJSON{v.Number, v.Commit, v.Author, v.Agent, v.Message, files, v.CreatedAt, v.origin})
 	}
 	slices.Reverse(out) // newest first
 	writeJSON(w, 200, out)
@@ -983,7 +1014,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		commit, err := s.store.repo(a).repropose(ctx, latest.Commit, old.Commit, v, fmt.Sprintf("Restored version %d", old.Number), threadMark{})
+		commit, err := s.store.repo(a).repropose(ctx, latest.Commit, old.Commit, v, fmt.Sprintf("Restored version %d", old.Number), origin{})
 		if err != nil {
 			return err
 		}

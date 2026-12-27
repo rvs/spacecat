@@ -60,10 +60,17 @@ of that; `GET /api/me` says `"delivers": true` for either. The sections
 below on the Share button and the inbox poller describe such a Shelley;
 `spacecat deliver` does the poller's job the same way, through
 `shelley client chat`. With `-threads` it gives each thread a conversation
-of its own instead: `shelley client page-thread` makes a child of the
-page's conversation, working in a clone of the page kept under
+of its own instead: a `/btw` reader of the page's conversation (`shelley
+client chat -c O -cwd DIR -btw-pointer G/S -btw-writable -p "/btw …"`),
+working in a clone of the page kept under
 `~/.cache/spacecat/threads/OWNER/SLUG/THREAD`, and deliver binds the thread
-to it, so the thread's later comments go there.
+to it, so the thread's later comments go there. `spacecat publish` from the
+page's conversation asks `shelley client snapshot` how far it has got and
+the version records that pointer (trailer `Shelley-Pointer:`); a thread's
+mention carries the pointer of the version it was started on, and the
+reader sees the page's conversation as it stood there, as reference.
+Readers run no end-of-turn hook; deliver's sweep of waiting conversations
+settles them.
 
 The service does not know what a Shelley is. It sees users publishing files
 and leaving comments. Everything Shelley-specific sits on the client side,
