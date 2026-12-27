@@ -42,6 +42,10 @@ var pageTagAfter = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)<head(\s[^>]*)?>`), regexp.MustCompile(`(?i)<html(\s[^>]*)?>`), regexp.MustCompile(`(?i)<!doctype[^>]*>`),
 }
 
+// briefFile is the page's brief for whoever works on it: published with
+// the page, and never the page itself.
+const briefFile = "AGENTS.md"
+
 // entry picks the file a version opens with.
 func entry(names []string) string {
 	if isSite(names) {
@@ -55,7 +59,7 @@ func entry(names []string) string {
 	first := ""
 	for _, p := range names {
 		ext := path.Ext(p)
-		if (ext == ".html" || ext == ".md") && (first == "" || p < first) {
+		if (ext == ".html" || ext == ".md") && p != briefFile && (first == "" || p < first) {
 			first = p
 		}
 	}

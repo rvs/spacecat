@@ -1249,3 +1249,26 @@ func TestGitPush(t *testing.T) {
 	}
 }
 
+// AGENTS.md is the page's brief for whoever works on it: published beside
+// the page, readable, and never what the page opens with.
+func TestBrief(t *testing.T) {
+	w := newWorld(t)
+	a, _ := w.publish("ann", publishRequest{Title: "Doc", Files: map[string][]byte{
+		"plan.html": []byte("<h1>Plan</h1><p>Ship it.</p>"), "AGENTS.md": []byte("# Brief\n\nWhy this page exists.\n"),
+	}})
+	if a.Description != "Ship it." {
+		t.Errorf("description %q", a.Description)
+	}
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		w.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: "ann"}, nil }).
+			ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec.Body.String()
+	}
+	if body := get("/c/@ann/doc/1/"); !strings.Contains(body, "Ship it.") {
+		t.Errorf("the page opens with %s", body)
+	}
+	if body := get("/c/@ann/doc/1/AGENTS.md"); !strings.Contains(body, "Why this page exists.") {
+		t.Errorf("brief: %s", body)
+	}
+}
