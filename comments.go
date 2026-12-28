@@ -1,6 +1,7 @@
 package spacecat
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -326,11 +327,12 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) error {
 		{
 			out := []client.Mention{}
 			for _, c := range rows {
-				if only != "" && c.ConversationID != only {
+				if only != "" && cmp.Or(c.ThreadConversationID, c.PageConversationID) != only {
 					continue
 				}
 				m := client.Mention{
-					ID: c.ID, ThreadID: c.ID, Owner: c.Owner, Slug: c.Slug, Title: c.Title, ConversationID: c.ConversationID,
+					ID: c.ID, ThreadID: c.ID, Owner: c.Owner, Slug: c.Slug, Title: c.Title,
+					ConversationID: c.PageConversationID, ThreadConversationID: c.ThreadConversationID,
 					Author: c.Author, Agent: c.Agent, Block: c.Block, BlockText: c.BlockText, Quote: c.Quote, Body: c.Body,
 					URL: s.BaseURL() + "/@" + c.Owner + "/" + c.Slug,
 				}
@@ -441,6 +443,37 @@ func (s *Server) handleInboxDone(w http.ResponseWriter, r *http.Request) error {
 		}
 		s.notify(artifactKey(c.ArtifactID))
 	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// handleBindThread is the owner's Shelley saying which conversation works
+// on a thread: the thread's comments go there from now on. A thread is
+// bound once.
+func (s *Server) handleBindThread(w http.ResponseWriter, r *http.Request) error {
+	a, c, _, err := s.comment(r, roleOwner)
+	if err != nil {
+		return err
+	}
+	if !viewerOf(r).Agent {
+		return errf(403, "forbidden", "Threads are bound to conversations by the owner's Shelley.")
+	}
+	var req struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ConversationID == "" {
+		return errf(400, "bad_request", "Send {\"conversation_id\": ID}.")
+	}
+	if c.ParentID != nil {
+		return errf(400, "bad_request", "Comment %d is a reply; bind its thread, %d.", c.ID, *c.ParentID)
+	}
+	if c.ConversationID != "" && c.ConversationID != req.ConversationID {
+		return errf(409, "conflict", "Thread %d is bound to conversation %s already.", c.ID, c.ConversationID)
+	}
+	if err := s.store.q.SetThreadConversation(r.Context(), sharedb.SetThreadConversationParams{ConversationID: req.ConversationID, ID: c.ID}); err != nil {
+		return err
+	}
+	s.notify(artifactKey(a.ID))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

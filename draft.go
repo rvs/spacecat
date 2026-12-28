@@ -22,6 +22,7 @@ type draftJSON struct {
 	Message   string    `json:"message"`
 	Changed   string    `json:"changed"` // against the newest version, as git puts it
 	CreatedAt time.Time `json:"created_at"`
+	threadMark
 }
 
 // draft is the page's draft commit, or "".
@@ -34,7 +35,7 @@ func (r repo) draft(ctx context.Context) (string, error) {
 }
 
 func (r repo) describeDraft(ctx context.Context, commit, against string) (*draftJSON, error) {
-	out, err := r.git(ctx, nil, nil, "show", "-s", "--format=%an%x00%aI%x00%B", commit)
+	out, err := r.git(ctx, nil, nil, "show", "-s", "--format=%an%x00%aI%x00"+messageFormat, commit)
 	if err != nil {
 		return nil, err
 	}
@@ -43,8 +44,8 @@ func (r repo) describeDraft(ctx context.Context, commit, against string) (*draft
 	if d.CreatedAt, err = time.Parse(time.RFC3339, f[1]); err != nil {
 		return nil, err
 	}
-	msg, agent := strings.CutSuffix(strings.TrimSpace(f[2]), strings.TrimSpace(viaShelley))
-	d.Message, d.Agent = strings.TrimSpace(msg), agent
+	msg, tr := splitMessage(f[2])
+	d.Message, d.Agent, d.threadMark = msg, tr["via"] == "Shelley", markOf(tr)
 	if against == "" {
 		d.Changed = "the first version"
 		return d, nil
@@ -64,7 +65,7 @@ func (r repo) meta(ctx context.Context, commit string) (m meta, err error) {
 }
 
 // propose a draft: files on top of the page's draft, or of its newest version.
-func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer, req publishRequest) error {
+func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer, req publishRequest, mark threadMark) error {
 	repo := s.store.repo(a)
 	latest, err := s.latest(ctx, a)
 	if err != nil {
@@ -74,7 +75,7 @@ func (s *Server) proposeDraft(ctx context.Context, a sharedb.Artifact, v Viewer,
 	if err != nil {
 		return err
 	}
-	commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, time.Now())
+	commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, mark, time.Now())
 	if err != nil {
 		return err
 	}
@@ -125,7 +126,7 @@ func (s *Server) handlePublishDraft(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return err
 		}
-		commit, err := repo.repropose(ctx, latest.Commit, draft, v, d.Message)
+		commit, err := repo.repropose(ctx, latest.Commit, draft, v, d.Message, d.threadMark)
 		if err != nil {
 			return err
 		}

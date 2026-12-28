@@ -65,7 +65,8 @@ page's own agent never has its own comments handed back to it.
 - A page is `{owner}/{slug}`. Roles, lowest first: `view`, `edit`, `owner`.
 - `SHELLEY_CONVERSATION_ID` in the environment of `spacecat publish`
   becomes the page's `conversation_id`: the conversation that hears comments
-  meant for the page's agent.
+  meant for the page's agent. A conversation bound to one of the page's
+  threads does not become it.
 
 ## Objects
 
@@ -86,13 +87,21 @@ ended), `failed` (why it could not answer), `research` (needs finding out by
 the conversation behind the page), `handed` (and that conversation was asked).
 
 **Mention** (inbox): `id`, `thread_id`, `owner`, `slug`, `title`, `url`,
-`conversation_id`, `author`, `agent`, `block`, `block_text`, `quote`, `body`.
+`conversation_id` (the page's), `thread_conversation_id` (the conversation
+the thread is bound to, if any: the mention is for it), `author`, `agent`,
+`block`, `block_text`, `quote`, `body`. A comment's conversation is its
+thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
+`done` all go by it.
 
 **Notice**: `id`, `kind` (`comment` | `reply` | `mention` | `failed` |
 `shared` | `record`), `actor`, `agent`, `owner`, `slug`, `title`, `body`,
 `comment_id`, `url`, `created_at`.
 
-**Version**: `number`, `commit`, `author`, `agent`, `message`, `files`, `created_at`.
+**Version**: `number`, `commit`, `author`, `agent`, `message`, `files`, `created_at`,
+and for one made for a comment thread `thread`, `asked_by` (who wrote the
+thread) and `shelley_conversation`. They are the commit's trailers
+`Thread:`, `Asked-by:` and `Shelley-Conversation:`, next to `Via: Shelley`;
+`message` is the commit's message without its trailers. A draft has them too.
 
 **Record**: `id`, `collection`, `author`, `data` (any JSON object), `created_at`, `updated_at`.
 
@@ -112,7 +121,7 @@ the conversation behind the page), `handed` (and that conversation was asked).
 | Route | Needs | Does |
 |---|---|---|
 | `GET /api/artifacts` | | Pages of the caller and pages shared with them. `?conversation=ID,ID` keeps the caller's pages published by those conversations |
-| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base` (the https site the page was cut from, kept by the page until changed: the files are stored as given, and served with links starting with / pointed there, or at the file published beside the page; 400 if not https). Answers the page |
+| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base` (the https site the page was cut from, kept by the page until changed: the files are stored as given, and served with links starting with / pointed there, or at the file published beside the page; 400 if not https), `thread` (the comment thread this answers: the service writes the trailers from the thread, the conversation bound to it or else `conversation_id`; 404 if the page has no such thread, 400 if it asks nothing of the agent, 403 if who asked cannot edit and it is not a `draft`). Answers the page |
 | `GET /api/a/{owner}/{slug}` | view | The page |
 | `PATCH /api/a/{owner}/{slug}` | edit; owner for `access` | `title`, `description`, `access` |
 | `DELETE /api/a/{owner}/{slug}` | owner | Delete it with its history |
@@ -137,7 +146,9 @@ the conversation behind the page), `handed` (and that conversation was asked).
 A page's history over git's smart HTTP protocol: `git clone BASE/git/@owner/slug.git`
 with `USER@` put in BASE, BASE being `base_url` (`client.GitURL` builds it
 without the user; `spacecat clone PAGE` runs it with yours, and sets the
-clone up to push). Callers must say who they are with Basic auth (above),
+clone up to push; `spacecat clone -thread N PAGE` also gives its commits
+the thread's trailers, `Shelley-Conversation:` from the committing
+conversation's `SHELLEY_CONVERSATION_ID`). Callers must say who they are with Basic auth (above),
 and are logged. In a URL the `@` of `USER@HOST` is written `%40`:
 `http://ann%40shelley-1.example@BASEHOST/git/@ann/plan.git`.
 
@@ -155,6 +166,10 @@ would: it needs edit access, and the commit
   or squash into one commit),
 - has the pusher as its author name; an agent's message ends with the
   trailer `Via: Shelley`,
+- if it has a `Thread:` trailer, says of that thread what the service
+  knows: `Asked-by:` its author, `Shelley-Conversation:` the conversation
+  bound to it (any, if none is), and who asked can edit the page now;
+  `Asked-by:` or `Shelley-Conversation:` without `Thread:` is refused,
 - holds `.share.json` with a `title`, which, with `description` and `base`, becomes the
   page's,
 - holds plain files only, and changes something.
@@ -193,6 +208,7 @@ reaches none of it. Errors on these routes are plain text, which git shows.
 | `POST /api/a/{owner}/{slug}/comments/{id}/reactions` | view | `emoji`: toggles the caller's reaction |
 | `POST /api/a/{owner}/{slug}/comments/{id}/ask` | owner | Pass a viewer's comment on to the page's agent |
 | `POST /api/a/{owner}/{slug}/comments/{id}/retry` | owner, a person | Hand a failed comment to the agent again |
+| `POST /api/a/{owner}/{slug}/comments/{id}/conversation` | owner's agent | `conversation_id`: the conversation that works on this thread; its comments go there from now on. Once per thread (409 `conflict` for another id); a reply is 400 |
 | `POST /api/a/{owner}/{slug}/comments/{id}/handed` | owner | A research need was sent to the conversation |
 
 ### An agent's inbox

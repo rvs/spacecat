@@ -103,7 +103,7 @@ func (q *Queries) CreateArtifact(ctx context.Context, arg CreateArtifactParams) 
 
 const createComment = `-- name: CreateComment :one
 INSERT INTO comments (artifact_id, parent_id, author, agent, version, block, block_text, quote, body, asked, research)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed, conversation_id
 `
 
 type CreateCommentParams struct {
@@ -154,6 +154,7 @@ func (q *Queries) CreateComment(ctx context.Context, arg CreateCommentParams) (C
 		&i.Research,
 		&i.Failed,
 		&i.Handed,
+		&i.ConversationID,
 	)
 	return i, err
 }
@@ -356,7 +357,7 @@ func (q *Queries) GetArtifactByID(ctx context.Context, id int64) (Artifact, erro
 }
 
 const getComment = `-- name: GetComment :one
-SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed FROM comments WHERE id = ? AND artifact_id = ?
+SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed, conversation_id FROM comments WHERE id = ? AND artifact_id = ?
 `
 
 type GetCommentParams struct {
@@ -386,12 +387,13 @@ func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (Comment
 		&i.Research,
 		&i.Failed,
 		&i.Handed,
+		&i.ConversationID,
 	)
 	return i, err
 }
 
 const getCommentByID = `-- name: GetCommentByID :one
-SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed FROM comments WHERE id = ?
+SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed, conversation_id FROM comments WHERE id = ?
 `
 
 func (q *Queries) GetCommentByID(ctx context.Context, id int64) (Comment, error) {
@@ -416,6 +418,7 @@ func (q *Queries) GetCommentByID(ctx context.Context, id int64) (Comment, error)
 		&i.Research,
 		&i.Failed,
 		&i.Handed,
+		&i.ConversationID,
 	)
 	return i, err
 }
@@ -492,6 +495,23 @@ func (q *Queries) GetSeen(ctx context.Context, arg GetSeenParams) (int64, error)
 	return version, err
 }
 
+const isThreadConversation = `-- name: IsThreadConversation :one
+SELECT EXISTS (SELECT 1 FROM comments WHERE artifact_id = ? AND conversation_id = ? AND parent_id IS NULL)
+`
+
+type IsThreadConversationParams struct {
+	ArtifactID     int64  `json:"artifact_id"`
+	ConversationID string `json:"conversation_id"`
+}
+
+// Whether the conversation works on one of the page's threads.
+func (q *Queries) IsThreadConversation(ctx context.Context, arg IsThreadConversationParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isThreadConversation, arg.ArtifactID, arg.ConversationID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listArtifacts = `-- name: ListArtifacts :many
 SELECT a.id, a.owner, a.slug, a.title, a.description, a.access, a.conversation_id, a.base, a.status, a.created_at, a.updated_at FROM artifacts a
 WHERE a.access = 'everyone'
@@ -552,7 +572,7 @@ func (q *Queries) ListArtifacts(ctx context.Context, principals []string) ([]Art
 }
 
 const listComments = `-- name: ListComments :many
-SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed FROM comments WHERE artifact_id = ? ORDER BY id
+SELECT id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed, conversation_id FROM comments WHERE artifact_id = ? ORDER BY id
 `
 
 func (q *Queries) ListComments(ctx context.Context, artifactID int64) ([]Comment, error) {
@@ -583,6 +603,7 @@ func (q *Queries) ListComments(ctx context.Context, artifactID int64) ([]Comment
 			&i.Research,
 			&i.Failed,
 			&i.Handed,
+			&i.ConversationID,
 		); err != nil {
 			return nil, err
 		}
@@ -598,7 +619,8 @@ func (q *Queries) ListComments(ctx context.Context, artifactID int64) ([]Comment
 }
 
 const listConversationArtifacts = `-- name: ListConversationArtifacts :many
-SELECT id FROM artifacts WHERE owner = ? AND conversation_id = ?
+SELECT a.id FROM artifacts a WHERE a.owner = ?1 AND (a.conversation_id = ?2
+  OR a.id IN (SELECT t.artifact_id FROM comments t WHERE t.conversation_id = ?2))
 `
 
 type ListConversationArtifactsParams struct {
@@ -606,6 +628,7 @@ type ListConversationArtifactsParams struct {
 	ConversationID string `json:"conversation_id"`
 }
 
+// The pages the conversation works on, or on a thread of.
 func (q *Queries) ListConversationArtifacts(ctx context.Context, arg ListConversationArtifactsParams) ([]int64, error) {
 	rows, err := q.db.QueryContext(ctx, listConversationArtifacts, arg.Owner, arg.ConversationID)
 	if err != nil {
@@ -716,35 +739,37 @@ func (q *Queries) ListLooks(ctx context.Context) ([]Look, error) {
 }
 
 const listMentions = `-- name: ListMentions :many
-SELECT c.id, c.artifact_id, c.parent_id, c.author, c.agent, c.version, c.block, c.block_text, c.quote, c.body, c.resolved, c.asked, c.delivered, c.created_at, c.answered, c.research, c.failed, c.handed, a.owner, a.slug, a.title, a.conversation_id
-FROM comments c JOIN artifacts a ON a.id = c.artifact_id
-WHERE a.owner = ? AND a.conversation_id != '' AND c.asked AND NOT c.delivered
+SELECT c.id, c.artifact_id, c.parent_id, c.author, c.agent, c.version, c.block, c.block_text, c.quote, c.body, c.resolved, c.asked, c.delivered, c.created_at, c.answered, c.research, c.failed, c.handed, c.conversation_id, a.owner, a.slug, a.title, a.conversation_id AS page_conversation_id, t.conversation_id AS thread_conversation_id
+FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+WHERE a.owner = ? AND (a.conversation_id != '' OR t.conversation_id != '') AND c.asked AND NOT c.delivered
 ORDER BY c.id
 `
 
 type ListMentionsRow struct {
-	ID             int64     `json:"id"`
-	ArtifactID     int64     `json:"artifact_id"`
-	ParentID       *int64    `json:"parent_id"`
-	Author         string    `json:"author"`
-	Agent          bool      `json:"agent"`
-	Version        int64     `json:"version"`
-	Block          string    `json:"block"`
-	BlockText      string    `json:"block_text"`
-	Quote          string    `json:"quote"`
-	Body           string    `json:"body"`
-	Resolved       bool      `json:"resolved"`
-	Asked          bool      `json:"asked"`
-	Delivered      bool      `json:"delivered"`
-	CreatedAt      time.Time `json:"created_at"`
-	Answered       bool      `json:"answered"`
-	Research       bool      `json:"research"`
-	Failed         string    `json:"failed"`
-	Handed         bool      `json:"handed"`
-	Owner          string    `json:"owner"`
-	Slug           string    `json:"slug"`
-	Title          string    `json:"title"`
-	ConversationID string    `json:"conversation_id"`
+	ID                   int64     `json:"id"`
+	ArtifactID           int64     `json:"artifact_id"`
+	ParentID             *int64    `json:"parent_id"`
+	Author               string    `json:"author"`
+	Agent                bool      `json:"agent"`
+	Version              int64     `json:"version"`
+	Block                string    `json:"block"`
+	BlockText            string    `json:"block_text"`
+	Quote                string    `json:"quote"`
+	Body                 string    `json:"body"`
+	Resolved             bool      `json:"resolved"`
+	Asked                bool      `json:"asked"`
+	Delivered            bool      `json:"delivered"`
+	CreatedAt            time.Time `json:"created_at"`
+	Answered             bool      `json:"answered"`
+	Research             bool      `json:"research"`
+	Failed               string    `json:"failed"`
+	Handed               bool      `json:"handed"`
+	ConversationID       string    `json:"conversation_id"`
+	Owner                string    `json:"owner"`
+	Slug                 string    `json:"slug"`
+	Title                string    `json:"title"`
+	PageConversationID   string    `json:"page_conversation_id"`
+	ThreadConversationID string    `json:"thread_conversation_id"`
 }
 
 // Comments that ask the owner's Shelley for something and were not taken yet.
@@ -776,10 +801,12 @@ func (q *Queries) ListMentions(ctx context.Context, owner string) ([]ListMention
 			&i.Research,
 			&i.Failed,
 			&i.Handed,
+			&i.ConversationID,
 			&i.Owner,
 			&i.Slug,
 			&i.Title,
-			&i.ConversationID,
+			&i.PageConversationID,
+			&i.ThreadConversationID,
 		); err != nil {
 			return nil, err
 		}
@@ -1005,13 +1032,14 @@ func (q *Queries) ListUnpushedNotices(ctx context.Context, recipient string) ([]
 }
 
 const listWaitingConversations = `-- name: ListWaitingConversations :many
-SELECT DISTINCT a.conversation_id
-FROM comments c JOIN artifacts a ON a.id = c.artifact_id
+SELECT DISTINCT CAST(IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) AS TEXT) AS conversation_id
+FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
 WHERE a.owner = ? AND c.asked AND c.delivered AND NOT c.answered AND c.failed = ''
-ORDER BY a.conversation_id
+ORDER BY 1
 `
 
 // Conversations that were handed a comment and have not said how it went.
+// A comment's conversation is its thread's, if bound, or else its page's.
 func (q *Queries) ListWaitingConversations(ctx context.Context, owner string) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listWaitingConversations, owner)
 	if err != nil {
@@ -1038,7 +1066,8 @@ func (q *Queries) ListWaitingConversations(ctx context.Context, owner string) ([
 const markConversationAnswered = `-- name: MarkConversationAnswered :exec
 UPDATE comments SET answered = TRUE
 WHERE asked AND delivered AND NOT answered AND failed = ''
-  AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = ? AND a.conversation_id = ?)
+  AND id IN (SELECT c.id FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+    WHERE a.owner = ?1 AND IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) = ?2)
 `
 
 type MarkConversationAnsweredParams struct {
@@ -1057,9 +1086,10 @@ const markConversationFailed = `-- name: MarkConversationFailed :many
 UPDATE comments SET failed = ?1
 WHERE asked AND delivered AND NOT answered AND failed = ''
   AND (comments.id = ?2 OR ?2 = 0)
-  AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = ?3
-    AND (a.conversation_id = ?4 OR ?4 = ''))
-RETURNING id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed
+  AND comments.id IN (SELECT c.id FROM comments c JOIN artifacts a ON a.id = c.artifact_id JOIN comments t ON t.id = COALESCE(c.parent_id, c.id)
+    WHERE a.owner = ?3
+    AND (IIF(t.conversation_id != '', t.conversation_id, a.conversation_id) = ?4 OR ?4 = ''))
+RETURNING id, artifact_id, parent_id, author, agent, version, block, block_text, quote, body, resolved, asked, delivered, created_at, answered, research, failed, handed, conversation_id
 `
 
 type MarkConversationFailedParams struct {
@@ -1103,6 +1133,7 @@ func (q *Queries) MarkConversationFailed(ctx context.Context, arg MarkConversati
 			&i.Research,
 			&i.Failed,
 			&i.Handed,
+			&i.ConversationID,
 		); err != nil {
 			return nil, err
 		}
@@ -1303,6 +1334,20 @@ type SetSeenParams struct {
 
 func (q *Queries) SetSeen(ctx context.Context, arg SetSeenParams) error {
 	_, err := q.db.ExecContext(ctx, setSeen, arg.ArtifactID, arg.Principal, arg.Version)
+	return err
+}
+
+const setThreadConversation = `-- name: SetThreadConversation :exec
+UPDATE comments SET conversation_id = ? WHERE id = ?
+`
+
+type SetThreadConversationParams struct {
+	ConversationID string `json:"conversation_id"`
+	ID             int64  `json:"id"`
+}
+
+func (q *Queries) SetThreadConversation(ctx context.Context, arg SetThreadConversationParams) error {
+	_, err := q.db.ExecContext(ctx, setThreadConversation, arg.ConversationID, arg.ID)
 	return err
 }
 

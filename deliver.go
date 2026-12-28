@@ -3,15 +3,19 @@ package spacecat
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,7 +54,10 @@ var sweepEvery = 15 * time.Second
 // ctx ends. One that Shelley does not take is reported on the page. While
 // conversations owe answers it also looks at them, which is what notices a
 // Shelley that died mid-turn and a conversation whose turn ends run no hook.
-func deliver(ctx context.Context, c *client.Client, shelley string, log io.Writer) error {
+//
+// With clone, a thread that has no conversation yet gets one: a child of
+// the page's, working in a clone of the page that clone makes.
+func deliver(ctx context.Context, c *client.Client, shelley string, clone func(ctx context.Context, ref, dir string, thread int64) error, log io.Writer) error {
 	wait := 55
 	for {
 		var got []client.Mention
@@ -61,26 +68,40 @@ func deliver(ctx context.Context, c *client.Client, shelley string, log io.Write
 			return err
 		}
 		for _, m := range got {
-			_, failure := run(ctx, shelley, "client", "chat", "-c", m.ConversationID, "-p", m.Text())
+			conv, failure := m.ConversationID, error(nil)
+			switch {
+			case m.ThreadConversationID != "":
+				conv = m.ThreadConversationID
+				_, failure = run(ctx, shelley, "client", "chat", "-c", conv, "-from", "spacecat", "-p", m.Text())
+			case clone != nil:
+				conv, failure = startThread(ctx, c, shelley, clone, m)
+			default:
+				_, failure = run(ctx, shelley, "client", "chat", "-c", conv, "-p", m.Text())
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if err := c.Do(ctx, "POST", "/api/inbox/ack", map[string]int64{"id": m.ID}, nil); err != nil {
-				return err
+				return cmp.Or(ctx.Err(), err)
 			}
 			if failure == nil {
-				fmt.Fprintf(log, "comment %d on @%s/%s → conversation %s\n", m.ID, m.Owner, m.Slug, m.ConversationID)
+				fmt.Fprintf(log, "comment %d on @%s/%s → conversation %s\n", m.ID, m.Owner, m.Slug, conv)
 				continue
 			}
 			fmt.Fprintf(log, "comment %d on @%s/%s: %v\n", m.ID, m.Owner, m.Slug, failure)
-			done := map[string]any{"conversation_id": m.ConversationID, "id": m.ID, "error": "Shelley could not be reached; is it running?"}
+			why := "Shelley could not be reached; is it running?"
+			var te threadError
+			if errors.As(failure, &te) {
+				why = te.Error()
+			}
+			done := map[string]any{"conversation_id": conv, "id": m.ID, "error": why}
 			if err := c.Do(ctx, "POST", "/api/inbox/done", done, nil); err != nil {
 				return err
 			}
 		}
 		var waiting []string
 		if err := c.Do(ctx, "GET", "/api/inbox/waiting", nil, &waiting); err != nil {
-			return err
+			return cmp.Or(ctx.Err(), err)
 		}
 		for _, id := range waiting {
 			// A Shelley that is down now is looked at again later.
@@ -93,6 +114,47 @@ func deliver(ctx context.Context, c *client.Client, shelley string, log io.Write
 			wait = max(1, int(sweepEvery/time.Second))
 		}
 	}
+}
+
+// threadError is why a thread got no conversation, to be shown on the page.
+type threadError struct{ error }
+
+// startThread gives the mention's thread a conversation of its own: a
+// page-thread child of the page's, working in a clone of the page kept
+// for the thread, and binds the thread to it. Shelley refuses a second
+// one for the same thread (exit 2), naming the first, and that one is bound.
+func startThread(ctx context.Context, c *client.Client, shelley string, clone func(ctx context.Context, ref, dir string, thread int64) error, m client.Mention) (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	page := "@" + m.Owner + "/" + m.Slug
+	dir := filepath.Join(cache, "spacecat", "threads", m.Owner, m.Slug, strconv.FormatInt(m.ThreadID, 10))
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+			return "", err
+		}
+		if err := clone(ctx, page, dir, m.ThreadID); err != nil {
+			return "", threadError{fmt.Errorf("could not clone %s for the thread: %v", page, err)}
+		}
+	}
+	var out, errb bytes.Buffer
+	cmd := exec.CommandContext(ctx, shelley, "client", "page-thread", "-c", m.ConversationID, "-page", page,
+		"-thread", strconv.FormatInt(m.ThreadID, 10), "-cwd", dir, "-from", "spacecat", "-p", m.ThreadText())
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	ran := cmd.Run()
+	var made struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if json.Unmarshal(out.Bytes(), &made) != nil || made.ConversationID == "" {
+		msg := strings.TrimSpace(errb.String() + " " + out.String())
+		if ran == nil || msg == "" {
+			msg = fmt.Sprint("shelley client page-thread: ", ran, " ", msg)
+		}
+		return m.ConversationID, threadError{fmt.Errorf("%s", strings.TrimSpace(msg))}
+	}
+	bind := fmt.Sprintf("/api/a/%s/%s/comments/%d/conversation", m.Owner, m.Slug, m.ThreadID)
+	return made.ConversationID, c.Do(ctx, "POST", bind, map[string]string{"conversation_id": made.ConversationID}, nil)
 }
 
 // turnEnded reports the end of a turn, as Shelley's end-of-turn hook tells

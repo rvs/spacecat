@@ -1247,6 +1247,49 @@ func TestGitPush(t *testing.T) {
 	if vs := versions(); len(vs) != 4 {
 		t.Fatalf("%d versions after refusals", len(vs))
 	}
+
+	// Trailers are git's: Via: Shelley may be any of them, and none is
+	// part of the version's message.
+	git(ann, "reset", "--quiet", "--hard", "origin/main")
+	write(ann, "a.md", "f")
+	git(ann, "add", "a.md")
+	git(ann, "commit", "--quiet", "-m", "Fifth\n\nIn two paragraphs.\n\nVia: Shelley\nSigned-off-by: ann <ann@x>")
+	git(ann, "push", "--quiet", "origin", "HEAD:main")
+	if vs := versions(); len(vs) != 5 || vs[0].Message != "Fifth\n\nIn two paragraphs." || !vs[0].Agent {
+		t.Fatalf("with trailers: %+v", vs[0])
+	}
+
+	// A commit for a thread must say of it what the service knows: who
+	// asked, and the conversation bound to it. Who asked must be able to edit.
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	var th, viewers commentJSON
+	w.do(Viewer{Name: "bob"}, true, same, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley six"}, &th)
+	w.call("ann", "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/conversation", th.ID), map[string]string{"conversation_id": "cT"}, nil)
+	// Eve asked as an editor, and can only view now.
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "eve", "role": "edit"}, nil)
+	w.do(Viewer{Name: "eve"}, true, same, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley seven"}, &viewers)
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "eve", "role": "view"}, nil)
+	forThread := func(n int, trailers string) {
+		write(ann, "a.md", fmt.Sprint("six ", n))
+		git(ann, "add", "a.md")
+		git(ann, "commit", "--quiet", "-m", "Six\n\nVia: Shelley\n"+trailers)
+	}
+	for i, c := range []struct{ trailers, why string }{
+		{fmt.Sprintf("Thread: %d\nAsked-by: eve\nShelley-Conversation: cT", th.ID), "Asked-by: bob"},
+		{fmt.Sprintf("Thread: %d\nAsked-by: bob\nShelley-Conversation: cX", th.ID), "Shelley-Conversation: cT"},
+		{fmt.Sprintf("Thread: %d\nAsked-by: bob", th.ID), "Shelley-Conversation: cT"},
+		{"Asked-by: bob", "Thread:"},
+		{"Thread: 999\nAsked-by: bob", "no thread 999"},
+		{fmt.Sprintf("Thread: %d\nAsked-by: eve", viewers.ID), "cannot edit"},
+	} {
+		forThread(i, c.trailers)
+		refused(ann, c.why)
+	}
+	forThread(9, fmt.Sprintf("Thread: %d\nAsked-by: bob\nShelley-Conversation: cT", th.ID))
+	git(ann, "push", "--quiet", "origin", "HEAD:main")
+	if vs := versions(); len(vs) != 6 || vs[0].Thread != th.ID || vs[0].AskedBy != "bob" || vs[0].ShelleyConversation != "cT" {
+		t.Fatalf("the thread's push: %+v", vs[0])
+	}
 }
 
 // AGENTS.md is the page's brief for whoever works on it: published beside
@@ -1315,5 +1358,160 @@ func TestBrief(t *testing.T) {
 	}
 	if body := get("/c/@ann/doc/4/AGENTS.md") + get("/c/@ann/doc/4/"); !strings.Contains(body, "Now with scope.") || !strings.Contains(body, "v3") {
 		t.Errorf("version 4: %s", body)
+	}
+}
+
+// A thread can have a conversation of its own: once the owner's Shelley
+// binds it, the thread's later comments go there and not to the page's,
+// and that conversation is waited on for them.
+func TestThreadConversations(t *testing.T) {
+	w := newWorld(t)
+	w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cO", Files: onePage("<p>one</p>")})
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	say := func(parent int64, body string) (c commentJSON) {
+		req := map[string]any{"body": body}
+		if parent != 0 {
+			req["parent_id"] = parent
+		}
+		w.do(Viewer{Name: "cat"}, true, same, "POST", "/api/a/ann/doc/comments", req, &c)
+		return c
+	}
+	inbox := func() (out []client.Mention) {
+		w.call("ann", "GET", "/api/inbox", nil, &out)
+		return out
+	}
+	bind := func(user string, thread int64, conv string) int {
+		return w.call(user, "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/conversation", thread), map[string]string{"conversation_id": conv}, nil).StatusCode
+	}
+
+	t1, t2 := say(0, "@shelley add a title"), say(0, "@shelley and a footer")
+	if got := inbox(); len(got) != 2 || got[0].ConversationID != "cO" || got[0].ThreadConversationID != "" {
+		t.Fatalf("before binding: %+v", got)
+	}
+	if got := bind("ann", t1.ID, "cT1"); got != 204 {
+		t.Fatalf("bind: %d", got)
+	}
+	for _, c := range []struct {
+		user   string
+		thread int64
+		conv   string
+		want   int
+	}{{"ann", t1.ID, "cT1", 204}, {"ann", t1.ID, "cX", 409}, {"cat", t2.ID, "cX", 403}, {"ann", t2.ID, "", 400}, {"ann", 999, "cX", 404}} {
+		if got := bind(c.user, c.thread, c.conv); got != c.want {
+			t.Errorf("%s binds %d to %q: %d, want %d", c.user, c.thread, c.conv, got, c.want)
+		}
+	}
+	for _, m := range inbox() {
+		w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": m.ID}, nil)
+	}
+	r := say(t1.ID, "@shelley bigger")
+	if got := inbox(); len(got) != 1 || got[0].ID != r.ID || got[0].ThreadID != t1.ID || got[0].ConversationID != "cO" || got[0].ThreadConversationID != "cT1" {
+		t.Fatalf("a reply in the bound thread: %+v", got)
+	}
+	if res := bind("ann", r.ID, "cY"); res != 400 {
+		t.Errorf("bound a reply: %d", res)
+	}
+	var only []client.Mention
+	if w.call("ann", "GET", "/api/inbox?conversation=cT1", nil, &only); len(only) != 1 {
+		t.Fatalf("the thread's conversation listening for its own: %+v", only)
+	}
+	if w.call("ann", "GET", "/api/inbox?conversation=cO", nil, &only); len(only) != 0 {
+		t.Fatalf("the page's conversation got the thread's: %+v", only)
+	}
+	w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": r.ID}, nil)
+	var waiting []string
+	if w.call("ann", "GET", "/api/inbox/waiting", nil, &waiting); !slices.Equal(waiting, []string{"cO", "cT1"}) {
+		t.Fatalf("waiting: %v", waiting)
+	}
+
+	// The end of a turn settles what that conversation was given, and only that.
+	answered := func() (got []bool) {
+		var cs []commentJSON
+		w.call("ann", "GET", "/api/a/ann/doc/comments", nil, &cs)
+		for _, c := range cs {
+			got = append(got, c.Answered)
+			for _, r := range c.Replies {
+				got = append(got, r.Answered)
+			}
+		}
+		return got
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cO"}, nil)
+	if got := answered(); !slices.Equal(got, []bool{false, false, true}) {
+		t.Fatalf("after cO's turn (t1, its reply, t2): %v", got)
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cT1", "error": "out of credits"}, nil)
+	var cs []commentJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/comments", nil, &cs); cs[0].Failed != "out of credits" || cs[0].Replies[0].Failed != "out of credits" || cs[1].Failed != "" {
+		t.Fatalf("cT1's failure: %+v", cs)
+	}
+	for _, id := range []int64{t1.ID, r.ID} {
+		w.do(Viewer{Name: "ann"}, true, same, "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/retry", id), nil, nil)
+		w.call("ann", "POST", "/api/inbox/ack", map[string]int64{"id": id}, nil)
+	}
+	w.call("ann", "POST", "/api/inbox/done", map[string]string{"conversation_id": "cT1"}, nil)
+	if got := answered(); !slices.Equal(got, []bool{true, true, true}) {
+		t.Fatalf("after cT1's turn: %v", got)
+	}
+
+	// The thread's conversation publishing the page does not take it over.
+	w.publish("ann", publishRequest{Slug: "doc", ConversationID: "cT1", Files: onePage("<p>two</p>")})
+	t3 := say(0, "@shelley and a date")
+	if got := inbox(); len(got) != 1 || got[0].ID != t3.ID || got[0].ConversationID != "cO" {
+		t.Fatalf("after cT1 published: %+v", got)
+	}
+}
+
+// A version made for a thread says so in its commit's trailers: which
+// thread, who asked, and the conversation that made it. The service writes
+// them from what it knows, and the asker's role decides whether it may be
+// published or only proposed.
+func TestThreadVersions(t *testing.T) {
+	w := newWorld(t)
+	w.publish("ann", publishRequest{Slug: "doc", Title: "Doc", ConversationID: "cO", Files: onePage("<p>one</p>")})
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "bob", "role": "view"}, nil)
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "cat", "role": "edit"}, nil)
+	w.publish("ann", publishRequest{Slug: "other", Files: onePage("<p>other</p>")})
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	var t1, t2, plain commentJSON
+	w.do(Viewer{Name: "cat"}, true, same, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley make it two"}, &t1)
+	w.do(Viewer{Name: "bob"}, true, same, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "@shelley make it three"}, &t2)
+	w.do(Viewer{Name: "ann"}, true, same, "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/ask", t2.ID), nil, nil)
+	w.do(Viewer{Name: "cat"}, true, same, "POST", "/api/a/ann/doc/comments", map[string]any{"body": "nice"}, &plain)
+	w.call("ann", "POST", fmt.Sprintf("/api/a/ann/doc/comments/%d/conversation", t1.ID), map[string]string{"conversation_id": "cT1"}, nil)
+
+	if _, res := w.publish("ann", publishRequest{Slug: "doc", Thread: t1.ID, ConversationID: "cT1", Message: "Two", Files: onePage("<p>two</p>")}); res.StatusCode != 200 {
+		t.Fatalf("publish for a thread: %d", res.StatusCode)
+	}
+	var vs []versionJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); vs[0].Message != "Two" || vs[0].Thread != t1.ID || vs[0].AskedBy != "cat" || vs[0].ShelleyConversation != "cT1" || !vs[0].Agent {
+		t.Fatalf("the thread's version: %+v", vs[0])
+	}
+	if vs[1].Thread != 0 || vs[1].AskedBy != "" {
+		t.Fatalf("a version for no thread: %+v", vs[1])
+	}
+
+	// A viewer's request may only be proposed.
+	res := w.call("ann", "POST", "/api/artifacts", publishRequest{Slug: "doc", Thread: t2.ID, ConversationID: "cO", Files: onePage("<p>three</p>")}, nil)
+	if body, _ := io.ReadAll(res.Body); res.StatusCode != 403 || !strings.Contains(string(body), "draft") {
+		t.Fatalf("published what a viewer asked for: %d %s", res.StatusCode, body)
+	}
+	if _, res := w.publish("ann", publishRequest{Slug: "doc", Thread: t2.ID, ConversationID: "cO", Draft: true, Files: onePage("<p>three</p>")}); res.StatusCode != 200 {
+		t.Fatalf("proposing what a viewer asked for: %d", res.StatusCode)
+	}
+	// Published by a person, the draft is still the thread's.
+	w.do(Viewer{Name: "ann"}, true, same, "POST", "/api/a/ann/doc/draft/publish", nil, nil)
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); len(vs) != 3 || vs[0].Thread != t2.ID || vs[0].AskedBy != "bob" || vs[0].ShelleyConversation != "cO" || vs[0].Agent {
+		t.Fatalf("the published draft: %+v", vs[0])
+	}
+	for _, c := range []struct {
+		slug   string
+		thread int64
+		want   int
+	}{{"other", t1.ID, 404}, {"doc", 999, 404}, {"doc", plain.ID, 400}} {
+		if _, res := w.publish("ann", publishRequest{Slug: c.slug, Thread: c.thread, Files: onePage("<p>four</p>")}); res.StatusCode != c.want {
+			t.Errorf("thread %d on %s: %d, want %d", c.thread, c.slug, res.StatusCode, c.want)
+		}
 	}
 }
