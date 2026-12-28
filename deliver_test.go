@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +18,8 @@ import (
 // arguments, one per line and then a line "--", to a pipe the test reads, so
 // the test waits for a call without sleeping. While the file `down` exists
 // it fails as a Shelley that is not running does; `read` prints what the
-// file `transcript` holds.
+// file `transcript` holds, and `page-thread` what `page-thread` holds,
+// failing as well while `refuse` exists.
 type fakeShelley struct {
 	t     *testing.T
 	dir   string
@@ -43,6 +46,8 @@ down=; [ -e '` + dir + `/down' ] && down=1
 { for a in "$@"; do printf '%s\n' "$a" | tr '\n' ' '; echo; done; echo --; } > '` + fifo + `'
 if [ -n "$down" ]; then echo 'dial unix shelley.sock: connection refused' >&2; exit 1; fi
 if [ "$2" = read ]; then cat '` + dir + `/transcript'; fi
+if [ "$2" = page-thread ]; then cat '` + dir + `/page-thread'; [ -e '` + dir + `/refuse' ] && exit 2; fi
+exit 0
 `
 	path := filepath.Join(dir, "shelley")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -143,6 +148,84 @@ func TestCLIDeliver(t *testing.T) {
 	if out := s.ok("publish", s.file("other.html", goodPage)); strings.Contains(out, "spacecat listen") {
 		t.Fatalf("told to listen though deliver runs:\n%s", out)
 	}
+	stop()
+	if err := <-done; err != context.Canceled {
+		t.Fatalf("deliver ended with %v", err)
+	}
+}
+
+// With -threads, each thread gets a conversation of its own: a child of the
+// page's, working in a clone of the page, made with `shelley client
+// page-thread`. The thread's later comments go to it.
+func TestCLIDeliverThreads(t *testing.T) {
+	s := newSock(t)
+	ts := httptest.NewServer(s.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: s.me}, nil }))
+	defer ts.Close()
+	s.srv.BaseURL = func() string { return ts.URL }
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	sh := newFakeShelley(t)
+	t.Setenv("SHELLEY_CONVERSATION_ID", "cO")
+	s.ok("publish", s.file("plan.html", goodPage))
+	sh.set("transcript", row("user", "x", false, true))
+	next := func() []string {
+		t.Helper()
+		for {
+			if got := sh.call(); got[1] != "read" {
+				return got
+			}
+		}
+	}
+	reply := func(thread int64, body string) {
+		s.do(Viewer{Name: s.me}, true, map[string]string{"Sec-Fetch-Site": "same-origin"},
+			"POST", "/api/a/"+s.me+"/plan/comments", map[string]any{"parent_id": thread, "body": body}, nil)
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, s.c, []string{"deliver", "-threads", "-shelley", sh.path}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+	}()
+
+	sh.set("page-thread", `{"conversation_id":"cT1"}`)
+	s.ask("plan", "@shelley make it shorter")
+	got := next()
+	dir := filepath.Join(cache, "spacecat", "threads", s.me, "plan", "1")
+	if len(got) != 14 || strings.Join(got[:13], " ") != "client page-thread -c cO -page @"+s.me+"/plan -thread 1 -cwd "+dir+" -from spacecat -p" {
+		t.Fatalf("called shelley with %q", got)
+	}
+	has(t, got[13], `<share_comment page="@`+s.me+`/plan" id="1" thread="1"`, "make it shorter", "git push", "AGENTS.md", "spacecat reply @"+s.me+"/plan 1", "the thread is the record")
+	if out, err := gitIn(dir, "log", "--format=%s"); err != nil || out != "Published\n" {
+		t.Fatalf("the thread's clone: %v\n%s", err, out)
+	}
+	hook, _ := os.ReadFile(filepath.Join(dir, ".git", "hooks", "commit-msg"))
+	has(t, string(hook), `"Thread: 1"`, `"Asked-by: `+s.me+`"`)
+	reply(1, "@shelley shorter still")
+	if got := next(); strings.Join(got[:7], " ") != "client chat -c cT1 -from spacecat -p" {
+		t.Fatalf("a reply in the thread: %q", got)
+	} else {
+		has(t, got[7], "shorter still", "git push")
+	}
+
+	// Shelley refuses a second conversation for the same thread, and says
+	// which it has: the thread is bound to that one.
+	sh.set("page-thread", `{"conversation_id":"cT2"}`)
+	sh.set("refuse", "")
+	s.ask("plan", "@shelley and a date")
+	if got := next(); got[1] != "page-thread" || got[7] != "3" {
+		t.Fatalf("called shelley with %q", got)
+	}
+	reply(3, "@shelley in ISO")
+	if got := next(); strings.Join(got[:7], " ") != "client chat -c cT2 -from spacecat -p" {
+		t.Fatalf("a reply in the second thread: %q", got)
+	}
+	// One that says nothing of a conversation is a failure, shown on the page.
+	sh.set("page-thread", `no such command`)
+	s.ask("plan", "@shelley and a map")
+	next()
+	reply(1, "@shelley thanks")
+	next()
+	has(t, s.threads("plan")[2].Failed, "no such command")
 	stop()
 	if err := <-done; err != context.Canceled {
 		t.Fatalf("deliver ended with %v", err)

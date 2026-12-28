@@ -59,13 +59,17 @@ A Shelley built with spacecat support takes the inbox itself and needs none
 of that; `GET /api/me` says `"delivers": true` for either. The sections
 below on the Share button and the inbox poller describe such a Shelley;
 `spacecat deliver` does the poller's job the same way, through
-`shelley client chat`.
+`shelley client chat`. With `-threads` it gives each thread a conversation
+of its own instead: `shelley client page-thread` makes a child of the
+page's conversation, working in a clone of the page kept under
+`~/.cache/spacecat/threads/OWNER/SLUG/THREAD`, and deliver binds the thread
+to it, so the thread's later comments go there.
 
 The service does not know what a Shelley is. It sees users publishing files
 and leaving comments. Everything Shelley-specific sits on the client side,
 with one exception: the service remembers which conversation published a
-page, as an opaque string, and hands it back with comments meant for that
-conversation.
+page, and which works on each thread, as opaque strings, and hands them
+back with comments meant for those conversations.
 
 ## Identity
 

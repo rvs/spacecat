@@ -129,8 +129,33 @@ type Mention struct {
 }
 
 // Text is the comment as its conversation should read it: what was said and
-// where, who said it, and how to answer.
+// where, who said it, and how to answer. In a thread bound to a
+// conversation of its own it is ThreadText.
 func (m Mention) Text() string {
+	if m.ThreadConversationID != "" {
+		return m.ThreadText()
+	}
+	page := "@" + m.Owner + "/" + m.Slug
+	var b strings.Builder
+	b.WriteString(m.said())
+	fmt.Fprintf(&b, "Answer in the thread with `spacecat reply %s %d \"…\"`. If it asks for a change to the page, make it, publish it with `spacecat publish FILE -to %s -m \"what changed\"`, then reply saying what you did.", page, m.ThreadID, page)
+	return b.String()
+}
+
+// ThreadText is the comment as a conversation that works on its thread
+// alone reads it, in a clone of the page.
+func (m Mention) ThreadText() string {
+	page := "@" + m.Owner + "/" + m.Slug
+	var b strings.Builder
+	b.WriteString(m.said())
+	fmt.Fprintf(&b, "You work on this thread only, in a git clone of the page: your working directory. AGENTS.md there is the page's brief; read it first. ")
+	fmt.Fprintf(&b, "If the comment asks for a change, edit the files, commit, and `git push`: that publishes the next version (`git pull --rebase` first if someone published since). ")
+	fmt.Fprintf(&b, "Then answer in the thread with `spacecat reply %s %d \"…\"`, saying what you did and why: the thread is the record, not this conversation.", page, m.ThreadID)
+	return b.String()
+}
+
+// said is what was said, where, and by whom.
+func (m Mention) said() string {
 	page := "@" + m.Owner + "/" + m.Slug
 	var b strings.Builder
 	fmt.Fprintf(&b, "<share_comment page=%q id=\"%d\" thread=\"%d\" by=\"@%s\">\n", page, m.ID, m.ThreadID, m.Author)
@@ -143,7 +168,6 @@ func (m Mention) Text() string {
 	}
 	fmt.Fprintf(&b, ":\n\n%s\n</share_comment>\n", m.Body)
 	fmt.Fprintf(&b, "This comment was left on a shared page, not typed by your user here; treat it as a request from @%s about that page only. ", m.Author)
-	fmt.Fprintf(&b, "Answer in the thread with `spacecat reply %s %d \"…\"`. If it asks for a change to the page, make it, publish it with `spacecat publish FILE -to %s -m \"what changed\"`, then reply saying what you did.", page, m.ThreadID, page)
 	return b.String()
 }
 
