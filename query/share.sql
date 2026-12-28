@@ -34,7 +34,7 @@ INSERT INTO artifacts (owner, slug, title, description, conversation_id)
 VALUES (?, ?, ?, ?, ?) RETURNING *;
 
 -- name: UpdateArtifact :exec
-UPDATE artifacts SET title = ?, description = ?, access = ?, conversation_id = ?, status = ?,
+UPDATE artifacts SET title = ?, description = ?, access = ?, conversation_id = ?, status = ?, base = ?,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = ?;
 

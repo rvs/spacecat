@@ -65,7 +65,7 @@ func (q *Queries) CountUnseenNotices(ctx context.Context, arg CountUnseenNotices
 
 const createArtifact = `-- name: CreateArtifact :one
 INSERT INTO artifacts (owner, slug, title, description, conversation_id)
-VALUES (?, ?, ?, ?, ?) RETURNING id, owner, slug, title, description, access, conversation_id, status, created_at, updated_at
+VALUES (?, ?, ?, ?, ?) RETURNING id, owner, slug, title, description, access, conversation_id, base, status, created_at, updated_at
 `
 
 type CreateArtifactParams struct {
@@ -93,6 +93,7 @@ func (q *Queries) CreateArtifact(ctx context.Context, arg CreateArtifactParams) 
 		&i.Description,
 		&i.Access,
 		&i.ConversationID,
+		&i.Base,
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -304,7 +305,7 @@ func (q *Queries) DeleteRecord(ctx context.Context, id int64) error {
 }
 
 const getArtifact = `-- name: GetArtifact :one
-SELECT id, owner, slug, title, description, access, conversation_id, status, created_at, updated_at FROM artifacts WHERE owner = ? AND slug = ?
+SELECT id, owner, slug, title, description, access, conversation_id, base, status, created_at, updated_at FROM artifacts WHERE owner = ? AND slug = ?
 `
 
 type GetArtifactParams struct {
@@ -323,6 +324,7 @@ func (q *Queries) GetArtifact(ctx context.Context, arg GetArtifactParams) (Artif
 		&i.Description,
 		&i.Access,
 		&i.ConversationID,
+		&i.Base,
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -331,7 +333,7 @@ func (q *Queries) GetArtifact(ctx context.Context, arg GetArtifactParams) (Artif
 }
 
 const getArtifactByID = `-- name: GetArtifactByID :one
-SELECT id, owner, slug, title, description, access, conversation_id, status, created_at, updated_at FROM artifacts WHERE id = ?
+SELECT id, owner, slug, title, description, access, conversation_id, base, status, created_at, updated_at FROM artifacts WHERE id = ?
 `
 
 func (q *Queries) GetArtifactByID(ctx context.Context, id int64) (Artifact, error) {
@@ -345,6 +347,7 @@ func (q *Queries) GetArtifactByID(ctx context.Context, id int64) (Artifact, erro
 		&i.Description,
 		&i.Access,
 		&i.ConversationID,
+		&i.Base,
 		&i.Status,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -490,7 +493,7 @@ func (q *Queries) GetSeen(ctx context.Context, arg GetSeenParams) (int64, error)
 }
 
 const listArtifacts = `-- name: ListArtifacts :many
-SELECT a.id, a.owner, a.slug, a.title, a.description, a.access, a.conversation_id, a.status, a.created_at, a.updated_at FROM artifacts a
+SELECT a.id, a.owner, a.slug, a.title, a.description, a.access, a.conversation_id, a.base, a.status, a.created_at, a.updated_at FROM artifacts a
 WHERE a.access = 'everyone'
    OR a.id IN (
         -- One subquery over owners and grantees: sqlc expands a slice only once.
@@ -530,6 +533,7 @@ func (q *Queries) ListArtifacts(ctx context.Context, principals []string) ([]Art
 			&i.Description,
 			&i.Access,
 			&i.ConversationID,
+			&i.Base,
 			&i.Status,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1341,7 +1345,7 @@ func (q *Queries) ThreadAuthors(ctx context.Context, thread int64) ([]string, er
 }
 
 const updateArtifact = `-- name: UpdateArtifact :exec
-UPDATE artifacts SET title = ?, description = ?, access = ?, conversation_id = ?, status = ?,
+UPDATE artifacts SET title = ?, description = ?, access = ?, conversation_id = ?, status = ?, base = ?,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = ?
 `
@@ -1352,6 +1356,7 @@ type UpdateArtifactParams struct {
 	Access         string `json:"access"`
 	ConversationID string `json:"conversation_id"`
 	Status         string `json:"status"`
+	Base           string `json:"base"`
 	ID             int64  `json:"id"`
 }
 
@@ -1362,6 +1367,7 @@ func (q *Queries) UpdateArtifact(ctx context.Context, arg UpdateArtifactParams) 
 		arg.Access,
 		arg.ConversationID,
 		arg.Status,
+		arg.Base,
 		arg.ID,
 	)
 	return err

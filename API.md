@@ -112,7 +112,7 @@ the conversation behind the page), `handed` (and that conversation was asked).
 | Route | Needs | Does |
 |---|---|---|
 | `GET /api/artifacts` | | Pages of the caller and pages shared with them. `?conversation=ID,ID` keeps the caller's pages published by those conversations |
-| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base`. Answers the page |
+| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base` (the https site the page was cut from, kept by the page until changed: the files are stored as given, and served with links starting with / pointed there, or at the file published beside the page; 400 if not https). Answers the page |
 | `GET /api/a/{owner}/{slug}` | view | The page |
 | `PATCH /api/a/{owner}/{slug}` | edit; owner for `access` | `title`, `description`, `access` |
 | `DELETE /api/a/{owner}/{slug}` | owner | Delete it with its history |
@@ -154,7 +154,7 @@ would: it needs edit access, and the commit
   or squash into one commit),
 - has the pusher as its author name; an agent's message ends with the
   trailer `Via: Shelley`,
-- holds `.share.json` with a `title`, which, with `description`, becomes the
+- holds `.share.json` with a `title`, which, with `description` and `base`, becomes the
   page's,
 - holds plain files only, and changes something.
 

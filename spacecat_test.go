@@ -76,6 +76,16 @@ func (w *world) publish(user string, req publishRequest) (artifactJSON, *http.Re
 	return a, res
 }
 
+// get is what user's browser reads at path.
+func (w *world) get(user, path string) string {
+	w.t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	w.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: user}, nil }).ServeHTTP(rec, req)
+	return rec.Body.String()
+}
+
 func onePage(content string) map[string][]byte {
 	return map[string][]byte{"index.html": []byte(content)}
 }
@@ -794,20 +804,31 @@ func TestQuestionsWaiting(t *testing.T) {
 	}
 }
 
-func TestRebase(t *testing.T) {
-	files := map[string][]byte{
-		"index.html": []byte(`<a href="/kb/x.html#s">x</a><img src="/img/a.png"><a href="/data.csv">d</a><a href="rel.html">r</a><a href="//cdn.test/a">c</a>`),
-		"data.csv":   {1},
-	}
-	if err := rebase(files, "https://site.test/"); err != nil {
-		t.Fatal(err)
-	}
+// A page cut from a site keeps its links as written; served, those
+// starting with / point at the site, or at the file published beside it.
+func TestBase(t *testing.T) {
+	w := newWorld(t)
+	src := `<a href="/kb/x.html#s">x</a><img src="/img/a.png"><a href="/data.csv">d</a><a href="rel.html">r</a><a href="//cdn.test/a">c</a>`
 	want := `<a href="https://site.test/kb/x.html#s">x</a><img src="https://site.test/img/a.png"><a href="data.csv">d</a><a href="rel.html">r</a><a href="//cdn.test/a">c</a>`
-	if got := string(files["index.html"]); got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
+	files := map[string][]byte{"index.html": []byte(src), "data.csv": {1}, "rel.html": []byte("<p>r</p>")}
+	if _, res := w.publish("ann", publishRequest{Slug: "kb", Base: "site.test", Files: files}); res.StatusCode != 400 {
+		t.Errorf("a base with no scheme: %d", res.StatusCode)
 	}
-	if rebase(files, "site.test") == nil {
-		t.Error("a base with no scheme was taken")
+	a, _ := w.publish("ann", publishRequest{Slug: "kb", Base: "https://site.test/", Files: files})
+	if slices.ContainsFunc(a.Warnings, func(s string) bool { return strings.Contains(s, "starts with /") }) {
+		t.Errorf("warned of links the base answers: %v", a.Warnings)
+	}
+	if got := w.get("ann", "/api/a/ann/kb/files/index.html"); got != src {
+		t.Errorf("stored as %s", got)
+	}
+	if got := w.get("ann", "/c/@ann/kb/1/"); !strings.Contains(got, want) {
+		t.Errorf("served as %s", got)
+	}
+	// Publishing again keeps the base, as a page keeps its title.
+	files["index.html"] = []byte(src + "<p>two</p>")
+	w.publish("ann", publishRequest{Slug: "kb", Files: files})
+	if got := w.get("ann", "/c/@ann/kb/2/"); !strings.Contains(got, want) {
+		t.Errorf("v2 served as %s", got)
 	}
 }
 

@@ -35,7 +35,10 @@ Below that, one page is better.
 - Link to a section with `<a href="#/minion/lineage">`, to a spot inside
   one by its id: `<a href="#stage-table">`. Images and files: paths from
   the folder's top (`img/a.svg`).
-- Do not write an `index.html`: it is made from `pages/` every time.
+- Do not write an `index.html`: it is made from `pages/` every time the
+  page is opened. The page keeps the folder as you wrote it; `spacecat
+  read` or `spacecat clone` gives it back, and a `git push` of it works as
+  a publish does.
 - Styles and scripts in `head.html` apply to every section. A script in a
   fragment runs once, at load, even when its section is not showing.
 - One version is the whole site. Change one small file, publish again.

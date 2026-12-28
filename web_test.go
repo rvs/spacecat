@@ -609,13 +609,10 @@ func TestViewerQuotesSelection(t *testing.T) {
 // reader, and a comment on a section that is not showing brings it up.
 func TestViewerSite(t *testing.T) {
 	w := newWorld(t)
-	files, err := packSite(map[string][]byte{
+	files := map[string][]byte{
 		"head.html":                 []byte(`<title>Two cores</title><meta name="description" content="d">`),
 		"pages/01-overview.html":    []byte(`<h1>Overview</h1><p>Start.</p>`),
 		"pages/02-minion/01-a.html": []byte(`<h1>Lineage</h1><p data-part="deep">Libraries survive.</p>`),
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	w.publish("ann", publishRequest{Slug: "study", Files: files})
 	w.call("ann", "POST", "/api/a/ann/study/comments", map[string]string{"body": "Which libraries?", "block": "part:deep"}, nil)
@@ -735,16 +732,13 @@ func TestKitFlowAndStudies(t *testing.T) {
 <tr><td>Module<td>Aircraft<td>Radxa
 <tr><td>Aircraft<td><td>Skydio
 </tbody></table></div>`
-	files, err := packSite(map[string][]byte{"pages/01-chain.html": []byte(flow), "pages/02-vendors.md": []byte(study.String())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := string(files["index.html"])
-	if !strings.Contains(index, `<div data-kit="gallery" id="vendors-t1">`) || strings.Count(index, `<script src="kit.js">`) != 1 || len(files["kit.js"]) == 0 {
+	w := newWorld(t)
+	w.publish("ann", publishRequest{Slug: "chain", Files: map[string][]byte{"pages/01-chain.html": []byte(flow), "pages/02-vendors.md": []byte(study.String())}})
+	// Served, the page carries the kit, which the site was given.
+	index := w.get("ann", "/c/@ann/chain/1/")
+	if !strings.Contains(index, `<div data-kit="gallery" id="vendors-t1">`) || !strings.Contains(index, "The explorer kit") || !strings.Contains(w.get("ann", "/c/@ann/chain/1/kit.js"), "The explorer kit") {
 		t.Fatal("the study's table was not made explorable")
 	}
-	w := newWorld(t)
-	w.publish("ann", publishRequest{Slug: "chain", Files: files})
 	b := openTab(t, w, "ann")
 	b.open("/c/@ann/chain/1/")
 	b.until(`document.documentElement.dataset.kitReady === "1" && Kit.errors.length === 0`)

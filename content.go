@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"html"
+	"maps"
 	"mime"
 	"net/http"
 	"path"
@@ -43,6 +44,9 @@ var pageTagAfter = []*regexp.Regexp{
 
 // entry picks the file a version opens with.
 func entry(names []string) string {
+	if isSite(names) {
+		return "index.html"
+	}
 	for _, p := range []string{"index.html", "index.md", "README.md"} {
 		if slices.Contains(names, p) {
 			return p
@@ -69,15 +73,29 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	repo := s.store.repo(a)
-	p := r.PathValue("path")
-	if p == "" {
-		names, err := repo.files(r.Context(), v.Commit)
+	names, err := repo.files(r.Context(), v.Commit)
+	if err != nil {
+		return err
+	}
+	// read reads a file as the reader gets it: a site's index.html, and
+	// what it needs, are made from its pages.
+	read := func(p string) ([]byte, bool, error) { return repo.file(r.Context(), v.Commit, p) }
+	if isSite(names) {
+		files, err := repo.contents(r.Context(), v.Commit)
 		if err != nil {
 			return err
 		}
+		if files, err = packSite(files); err != nil {
+			return err
+		}
+		names = slices.Collect(maps.Keys(files))
+		read = func(p string) ([]byte, bool, error) { data, ok := files[p]; return data, ok, nil }
+	}
+	p := r.PathValue("path")
+	if p == "" {
 		p = entry(names)
 	}
-	data, ok, err := repo.file(r.Context(), v.Commit, p)
+	data, ok, err := read(p)
 	if err != nil {
 		return err
 	}
@@ -98,7 +116,7 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) error {
 		if strings.Contains(ref, ":") || strings.HasPrefix(ref, "/") || strings.ContainsAny(ref, "?#") {
 			return nil, false
 		}
-		data, ok, err := repo.file(r.Context(), v.Commit, path.Join(path.Dir(p), ref))
+		data, ok, err := read(path.Join(path.Dir(p), ref))
 		return data, ok && err == nil
 	}
 	switch path.Ext(p) {
@@ -117,6 +135,13 @@ func (s *Server) handleContent(w http.ResponseWriter, r *http.Request) error {
 		w.Write(carried(out.Bytes(), local))
 	case ".html", ".htm":
 		h.Set("Content-Type", "text/html; charset=utf-8")
+		m, err := repo.meta(r.Context(), v.Commit)
+		if err != nil {
+			return err
+		}
+		if site, _ := parseBase(m.Base); site != nil {
+			data = rebase(data, p, func(n string) bool { return slices.Contains(names, n) }, site)
+		}
 		// The page script gives the page window.share and must run before
 		// the page's own; the anchor script draws comment markers and
 		// reports clicks and selections to the viewer around the frame.
