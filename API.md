@@ -97,7 +97,11 @@ thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
 `shared` | `record`), `actor`, `agent`, `owner`, `slug`, `title`, `body`,
 `comment_id`, `url`, `created_at`.
 
-**Version**: `number`, `commit`, `author`, `agent`, `message`, `files`, `created_at`.
+**Version**: `number`, `commit`, `author`, `agent`, `message`, `files`, `created_at`,
+and for one made for a comment thread `thread`, `asked_by` (who wrote the
+thread) and `shelley_conversation`. They are the commit's trailers
+`Thread:`, `Asked-by:` and `Shelley-Conversation:`, next to `Via: Shelley`;
+`message` is the commit's message without its trailers. A draft has them too.
 
 **Record**: `id`, `collection`, `author`, `data` (any JSON object), `created_at`, `updated_at`.
 
@@ -117,7 +121,7 @@ thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
 | Route | Needs | Does |
 |---|---|---|
 | `GET /api/artifacts` | | Pages of the caller and pages shared with them. `?conversation=ID,ID` keeps the caller's pages published by those conversations |
-| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base` (the https site the page was cut from, kept by the page until changed: the files are stored as given, and served with links starting with / pointed there, or at the file published beside the page; 400 if not https). Answers the page |
+| `POST /api/artifacts` | owner or edit | Publish. `owner`, `slug`, `title`, `description`, `message`, `conversation_id`, `files` (path → base64 bytes; none opens a "working on it" page), `replace`, `draft`, `base` (the https site the page was cut from, kept by the page until changed: the files are stored as given, and served with links starting with / pointed there, or at the file published beside the page; 400 if not https), `thread` (the comment thread this answers: the service writes the trailers from the thread, the conversation bound to it or else `conversation_id`; 404 if the page has no such thread, 400 if it asks nothing of the agent, 403 if who asked cannot edit and it is not a `draft`). Answers the page |
 | `GET /api/a/{owner}/{slug}` | view | The page |
 | `PATCH /api/a/{owner}/{slug}` | edit; owner for `access` | `title`, `description`, `access` |
 | `DELETE /api/a/{owner}/{slug}` | owner | Delete it with its history |
@@ -142,7 +146,9 @@ thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
 A page's history over git's smart HTTP protocol: `git clone BASE/git/@owner/slug.git`
 with `USER@` put in BASE, BASE being `git_base` (`client.GitURL` builds it
 without the user; `spacecat clone PAGE` runs it with yours, and sets the
-clone up to push). Callers must say who they are with Basic auth (above),
+clone up to push; `spacecat clone -thread N PAGE` also gives its commits
+the thread's trailers, `Shelley-Conversation:` from the committing
+conversation's `SHELLEY_CONVERSATION_ID`). Callers must say who they are with Basic auth (above),
 and are logged. In a URL the `@` of `USER@HOST` is written `%40`:
 `http://ann%40shelley-1.example@BASEHOST/git/@ann/plan.git`.
 
@@ -160,6 +166,10 @@ would: it needs edit access, and the commit
   or squash into one commit),
 - has the pusher as its author name; an agent's message ends with the
   trailer `Via: Shelley`,
+- if it has a `Thread:` trailer, says of that thread what the service
+  knows: `Asked-by:` its author, `Shelley-Conversation:` the conversation
+  bound to it (any, if none is), and who asked can edit the page now;
+  `Asked-by:` or `Shelley-Conversation:` without `Thread:` is refused,
 - holds `.share.json` with a `title`, which, with `description` and `base`, becomes the
   page's,
 - holds plain files only, and changes something.

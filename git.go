@@ -2,8 +2,8 @@ package spacecat
 
 import (
 	"bufio"
-	"cmp"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -219,8 +219,18 @@ func (s *Server) acceptPush(ctx context.Context, a *sharedb.Artifact, v Viewer, 
 		if strings.Trim(c.old, "0") != "" && c.old != latest.Commit || strings.Trim(c.old, "0") == "" && latest.Commit != "" {
 			return errf(http.StatusConflict, "conflict", "fetch first: main is at version %d, by %s, since you fetched; git pull --rebase, then push again", latest.Number, latest.Author)
 		}
-		if m, err = rp.checkPush(ctx, c.new, latest.Commit, v); err != nil {
+		var mark threadMark
+		if m, mark, err = rp.checkPush(ctx, c.new, latest.Commit, v); err != nil {
 			return err
+		}
+		if mark.Thread != 0 {
+			want, err := threadMarkFor(ctx, q, *a, publishRequest{Thread: mark.Thread, ConversationID: mark.ShelleyConversation})
+			if err != nil {
+				return err
+			}
+			if want != mark {
+				return errf(403, "forbidden", "The commit's trailers say what the service knows of the thread, and must be: %s", strings.Join(want.lines(), ", "))
+			}
 		}
 		if site, err = parseBase(m.Base); err != nil {
 			return err

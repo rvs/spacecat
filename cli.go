@@ -34,13 +34,16 @@ PAGE is a slug of yours, @owner/slug, or the page's address.
 
   publish FILE|DIR [-slug S] [-title T] [-description D] [-m MESSAGE]
           [-to PAGE] [-with USER[:edit],...] [-everyone] [-replace] [-base SITE]
-                              publish, or publish a new version
+          [-draft] [-thread N]
+                              publish, or publish a new version; -thread: the
+                              version answers comment thread N
   working PAGE [-title T] TEXT   open or update a "working on it" page; "" clears it
   list                        pages of yours and pages shared with you
   read PAGE [-o DIR] [-version N]   print the page's source, or save its files
   versions PAGE
-  clone PAGE [DIR]            git clone of the page, one commit per version; in it,
+  clone PAGE [DIR] [-thread N]   git clone of the page, one commit per version; in it,
                               commit and git push to publish the next version
+                              (-thread: as the answer to comment thread N)
   restore PAGE N              publish version N again as the newest
   grant PAGE USER [view|edit] let a user of this machine (or a tailnet login) in
   revoke PAGE USER
@@ -225,6 +228,7 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 		fl.BoolVar(&req.Replace, "replace", false, "overwrite a version you have not read")
 		fl.StringVar(&req.Base, "base", "", "the site the page was cut from, e.g. https://example.com: links starting with / are pointed there")
 		fl.BoolVar(&req.Draft, "draft", false, "propose it as the page's draft, for a person to publish")
+		fl.Int64Var(&req.Thread, "thread", 0, "the comment thread this version answers")
 		to := fl.String("to", "", "an existing page to publish a new version of, e.g. @owner/slug")
 		with := fl.String("with", "", "users to share with, comma separated; USER:edit lets them publish too")
 		everyone := fl.Bool("everyone", false, "let everyone who can reach the service view it")
@@ -441,52 +445,17 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 		return nil
 
 	case "clone":
+		thread := fl.Int64("thread", 0, "the comment thread the clone's commits answer")
 		pos := parse()
 		if len(pos) != 1 && len(pos) != 2 {
 			return need(pos, 1, "PAGE [DIR]")
 		}
-		owner, slug, err := pageRef(pos[0], me.Name)
-		if err != nil {
-			return err
-		}
-		base := me.GitBase
-		if a, err := url.Parse(pos[0]); err == nil && a.Scheme != "" {
-			base = a.Scheme + "://" + a.Host
-		}
-		// The service asks git who it is; the URL's user is the answer.
-		u, err := url.Parse(client.GitURL(base, owner, slug))
-		if err != nil {
-			return err
-		}
-		u.User = url.User(me.Name)
-		dir := slug
+		dir := ""
 		if len(pos) == 2 {
 			dir = pos[1]
 		}
-		host, err := os.Hostname()
-		if err != nil {
-			return err
-		}
-		// A push publishes the commit as a version by this user's Shelley:
-		// it must be theirs and carry the trailer that says so.
-		for _, args := range [][]string{
-			{"clone", u.String(), dir},
-			{"-C", dir, "config", "user.name", me.Name},
-			{"-C", dir, "config", "user.email", me.Name + "@" + host},
-		} {
-			cmd := exec.CommandContext(ctx, "git", args...)
-			var errb bytes.Buffer
-			cmd.Stdout, cmd.Stderr = stdout, io.MultiWriter(stderr, &errb)
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
-			}
-		}
-		hook := "#!/bin/sh\n# Marks commits as made by Shelley, as the share service wants of them.\nexec git interpret-trailers --in-place --if-exists doNothing --trailer \"" + strings.TrimSpace(viaShelley) + "\" \"$1\"\n"
-		if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "commit-msg"), []byte(hook), 0o755); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Cloned @%s/%s into %s. Commit one change, then git push: it publishes the next version.\n", owner, slug, dir)
-		return nil
+		_, err := clonePage(ctx, c, me.Name, me.GitBase, pos[0], dir, *thread, stdout, stderr)
+		return err
 
 	case "versions":
 		pos := parse()
@@ -506,7 +475,11 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 			if v.Agent {
 				by += " (Shelley)"
 			}
-			fmt.Fprintf(stdout, "v%d\t%s\t%s\t%s\n", v.Number, v.CreatedAt.Local().Format(time.DateTime), by, v.Message)
+			msg := v.Message
+			if v.Thread != 0 {
+				msg += fmt.Sprintf(" (thread %d, asked by @%s)", v.Thread, v.AskedBy)
+			}
+			fmt.Fprintf(stdout, "v%d\t%s\t%s\t%s\n", v.Number, v.CreatedAt.Local().Format(time.DateTime), by, msg)
 		}
 		return nil
 
@@ -847,4 +820,65 @@ func readFolder(src string) (map[string][]byte, error) {
 		return nil, err
 	}
 	return files, nil
+}
+
+// clonePage clones the page ref names into dir (the slug, if empty), set up
+// so that committing and pushing publishes, and returns dir. With a
+// thread, its commits carry the trailers that say they answer it.
+func clonePage(ctx context.Context, c *client.Client, name, baseURL, ref, dir string, thread int64, stdout, stderr io.Writer) (string, error) {
+	owner, slug, err := pageRef(ref, name)
+	if err != nil {
+		return "", err
+	}
+	base := baseURL
+	if a, err := url.Parse(ref); err == nil && a.Scheme != "" {
+		base = a.Scheme + "://" + a.Host
+	}
+	// The service asks git who it is; the URL's user is the answer.
+	u, err := url.Parse(client.GitURL(base, owner, slug))
+	if err != nil {
+		return "", err
+	}
+	u.User = url.User(name)
+	trailers := `--trailer "` + strings.TrimSpace(viaShelley) + `"`
+	if thread != 0 {
+		var threads []commentJSON
+		if err := c.Do(ctx, "GET", "/api/a/"+url.PathEscape(owner)+"/"+url.PathEscape(slug)+"/comments", nil, &threads); err != nil {
+			return "", err
+		}
+		i := slices.IndexFunc(threads, func(t commentJSON) bool { return t.ID == thread })
+		if i < 0 {
+			return "", fmt.Errorf("@%s/%s has no thread %d", owner, slug, thread)
+		}
+		// The conversation is the one committing, which may not exist yet
+		// when the clone is made.
+		trailers += fmt.Sprintf(` --trailer "Thread: %d" --trailer "Asked-by: %s" ${SHELLEY_CONVERSATION_ID:+--trailer "Shelley-Conversation: $SHELLEY_CONVERSATION_ID"}`, thread, threads[i].Author)
+	}
+	if dir == "" {
+		dir = slug
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
+	// A push publishes the commit as a version by this user's Shelley:
+	// it must be theirs and carry the trailer that says so.
+	for _, args := range [][]string{
+		{"clone", u.String(), dir},
+		{"-C", dir, "config", "user.name", name},
+		{"-C", dir, "config", "user.email", name + "@" + host},
+	} {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		var errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = stdout, io.MultiWriter(stderr, &errb)
+		if err := cmd.Run(); err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+		}
+	}
+	hook := "#!/bin/sh\n# Marks commits as made by Shelley, as the share service wants of them.\nexec git interpret-trailers --in-place --if-exists doNothing " + trailers + " \"$1\"\n"
+	if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "commit-msg"), []byte(hook), 0o755); err != nil {
+		return "", err
+	}
+	fmt.Fprintf(stdout, "Cloned @%s/%s into %s. Commit one change, then git push: it publishes the next version.\n", owner, slug, dir)
+	return dir, nil
 }

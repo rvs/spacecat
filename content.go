@@ -301,7 +301,7 @@ func (s *Server) handleBrief(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		files[briefFile] = []byte(req.Body)
-		commit, err := repo.propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, "Edited the brief", time.Now())
+		commit, err := repo.propose(ctx, latest.Commit, files, meta{a.Title, a.Description, a.Base}, v, "Edited the brief", threadMark{}, time.Now())
 		if err != nil {
 			return err
 		}

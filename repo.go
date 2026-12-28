@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,10 +39,57 @@ type version struct {
 	Agent     bool // made by the author's Shelley
 	Message   string
 	CreatedAt time.Time
+	threadMark
+}
+
+// threadMark is what a version made for a comment thread says of it, in
+// its commit's trailers.
+type threadMark struct {
+	Thread              int64  `json:"thread,omitempty"`
+	AskedBy             string `json:"asked_by,omitempty"`
+	ShelleyConversation string `json:"shelley_conversation,omitempty"`
+}
+
+func markOf(trailers map[string]string) threadMark {
+	n, _ := strconv.ParseInt(trailers["thread"], 10, 64)
+	return threadMark{n, trailers["asked-by"], trailers["shelley-conversation"]}
+}
+
+// lines are the trailers that write it.
+func (m threadMark) lines() []string {
+	if m.Thread == 0 {
+		return nil
+	}
+	out := []string{fmt.Sprintf("Thread: %d", m.Thread), "Asked-by: " + m.AskedBy}
+	if m.ShelleyConversation != "" {
+		out = append(out, "Shelley-Conversation: "+m.ShelleyConversation)
+	}
+	return out
 }
 
 // viaShelley ends the message of a commit made by a person's Shelley.
 const viaShelley = "\n\nVia: Shelley"
+
+// messageFormat is what git log prints for splitMessage.
+const messageFormat = "%B%x1f%(trailers:only,unfold,separator=%x1e)"
+
+// splitMessage parses a commit's message, as messageFormat prints it, into
+// what it says and its trailers, as git reads them, keyed in lower case.
+func splitMessage(raw string) (msg string, trailers map[string]string) {
+	body, tr, _ := strings.Cut(raw, "\x1f")
+	body = strings.TrimSpace(body)
+	trailers = map[string]string{}
+	for _, t := range strings.Split(strings.TrimSpace(tr), "\x1e") {
+		if k, v, ok := strings.Cut(t, ":"); ok {
+			trailers[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+		}
+	}
+	if len(trailers) > 0 {
+		i := strings.LastIndex(body, "\n\n")
+		body = strings.TrimSpace(body[:max(i, 0)])
+	}
+	return body, trailers
+}
 
 func (r repo) git(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
 	var out bytes.Buffer
@@ -63,14 +111,21 @@ func (r repo) run(ctx context.Context, stdin io.Reader, stdout io.Writer, env []
 
 // checkPush says whether commit, pushed by v, may follow parent ("" for
 // none) as the next version, and returns the title and description it
-// gives the page.
-func (r repo) checkPush(ctx context.Context, commit, parent string, v Viewer) (meta, error) {
-	var m meta
+// gives the page, and what its trailers say of a thread.
+func (r repo) checkPush(ctx context.Context, commit, parent string, v Viewer) (m meta, mark threadMark, err error) {
 	raw, err := r.git(ctx, nil, nil, "cat-file", "commit", commit)
 	if err != nil {
-		return m, errf(400, "bad_request", "%s is not a commit.", commit)
+		return m, mark, errf(400, "bad_request", "%s is not a commit.", commit)
 	}
-	header, msg, _ := strings.Cut(string(raw), "\n\n")
+	header, _, _ := strings.Cut(string(raw), "\n\n")
+	formatted, err := r.git(ctx, nil, nil, "show", "-s", "--format="+messageFormat, commit)
+	if err != nil {
+		return m, mark, err
+	}
+	_, trailers := splitMessage(string(formatted))
+	if mark = markOf(trailers); mark.Thread == 0 && (trailers["asked-by"] != "" || trailers["shelley-conversation"] != "") {
+		return m, mark, errf(400, "bad_request", "Name the thread the commit answers with a \"Thread:\" trailer, or drop Asked-by and Shelley-Conversation.")
+	}
 	var parents []string
 	var author string
 	for _, line := range strings.Split(header, "\n") {
@@ -82,28 +137,28 @@ func (r repo) checkPush(ctx context.Context, commit, parent string, v Viewer) (m
 		}
 	}
 	if want := slices.DeleteFunc([]string{parent}, func(p string) bool { return p == "" }); !slices.Equal(parents, want) {
-		return m, errf(409, "conflict", "Push one commit on top of the newest version: squash yours into one (git reset --soft origin/main, then git commit), or git pull --rebase first.")
+		return m, mark, errf(409, "conflict", "Push one commit on top of the newest version: squash yours into one (git reset --soft origin/main, then git commit), or git pull --rebase first.")
 	}
 	if author != v.Name {
-		return m, errf(403, "forbidden", "The commit's author is %q, and a version you push must be yours: set user.name to %s, then git commit --amend --reset-author.", author, v.Name)
+		return m, mark, errf(403, "forbidden", "The commit's author is %q, and a version you push must be yours: set user.name to %s, then git commit --amend --reset-author.", author, v.Name)
 	}
-	if v.Agent && !strings.HasSuffix(strings.TrimSpace(msg), strings.TrimSpace(viaShelley)) {
-		return m, errf(400, "bad_request", "End the commit message with the trailer \"Via: Shelley\": git commit --amend --trailer \"Via: Shelley\".")
+	if v.Agent && trailers["via"] != "Shelley" {
+		return m, mark, errf(400, "bad_request", "Give the commit the trailer \"Via: Shelley\": git commit --amend --trailer \"Via: Shelley\".")
 	}
 	tree, err := r.git(ctx, nil, nil, "ls-tree", "-r", "-z", commit)
 	if err != nil {
-		return m, err
+		return m, mark, err
 	}
 	for _, e := range strings.Split(strings.TrimSuffix(string(tree), "\x00"), "\x00") {
 		if mode, _, _ := strings.Cut(e, " "); mode != "100644" && mode != "100755" {
-			return m, errf(400, "bad_request", "Only plain files make a page, and %q is not one.", e[strings.Index(e, "\t")+1:])
+			return m, mark, errf(400, "bad_request", "Only plain files make a page, and %q is not one.", e[strings.Index(e, "\t")+1:])
 		}
 	}
 	data, err := r.git(ctx, nil, nil, "cat-file", "blob", commit+":"+metaFile)
 	if err != nil || json.Unmarshal(data, &m) != nil || m.Title == "" {
-		return m, errf(400, "bad_request", "Keep %s, with the page's \"title\" and \"description\", in the commit.", metaFile)
+		return m, mark, errf(400, "bad_request", "Keep %s, with the page's \"title\" and \"description\", in the commit.", metaFile)
 	}
-	return m, nil
+	return m, mark, nil
 }
 
 // contents reads every file of a commit but the meta file.
@@ -152,7 +207,7 @@ func (r repo) versions(ctx context.Context) ([]version, error) {
 	if err != nil || head == "" {
 		return nil, err
 	}
-	out, err := r.git(ctx, nil, nil, "log", "--first-parent", "--reverse", "-z", "--format=%H%x1f%an%x1f%aI%x1f%B", head)
+	out, err := r.git(ctx, nil, nil, "log", "--first-parent", "--reverse", "-z", "--format=%H%x1f%an%x1f%aI%x1f"+messageFormat, head)
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +218,8 @@ func (r repo) versions(ctx context.Context) ([]version, error) {
 		if err != nil {
 			return nil, err
 		}
-		msg, agent := strings.CutSuffix(strings.TrimSpace(f[3]), strings.TrimSpace(viaShelley))
-		vs = append(vs, version{Number: int64(i + 1), Commit: f[0], Author: f[1], Agent: agent, Message: strings.TrimSpace(msg), CreatedAt: when})
+		msg, tr := splitMessage(f[3])
+		vs = append(vs, version{Number: int64(i + 1), Commit: f[0], Author: f[1], Agent: tr["via"] == "Shelley", Message: msg, CreatedAt: when, threadMark: markOf(tr)})
 	}
 	return vs, nil
 }
@@ -194,7 +249,7 @@ func (r repo) file(ctx context.Context, commit, path string) (data []byte, ok bo
 
 // propose writes files as a commit on top of parent ("" for the first) and
 // returns it. Nothing points at the commit until advance accepts it.
-func (r repo) propose(ctx context.Context, parent string, files map[string][]byte, m meta, author Viewer, message string, when time.Time) (string, error) {
+func (r repo) propose(ctx context.Context, parent string, files map[string][]byte, m meta, author Viewer, message string, mark threadMark, when time.Time) (string, error) {
 	if !r.exists() {
 		if err := os.MkdirAll(filepath.Dir(string(r)), 0o700); err != nil {
 			return "", err
@@ -236,20 +291,24 @@ func (r repo) propose(ctx context.Context, parent string, files map[string][]byt
 	if err != nil {
 		return "", err
 	}
-	return r.commitTree(ctx, strings.TrimSpace(string(tree)), parent, author, message, when)
+	return r.commitTree(ctx, strings.TrimSpace(string(tree)), parent, author, message, mark, when)
 }
 
 // reproposes an old commit's tree as a new commit on top of parent.
-func (r repo) repropose(ctx context.Context, parent, old string, author Viewer, message string) (string, error) {
-	return r.commitTree(ctx, old+"^{tree}", parent, author, message, time.Now())
+func (r repo) repropose(ctx context.Context, parent, old string, author Viewer, message string, mark threadMark) (string, error) {
+	return r.commitTree(ctx, old+"^{tree}", parent, author, message, mark, time.Now())
 }
 
-func (r repo) commitTree(ctx context.Context, tree, parent string, author Viewer, message string, when time.Time) (string, error) {
+func (r repo) commitTree(ctx context.Context, tree, parent string, author Viewer, message string, mark threadMark, when time.Time) (string, error) {
 	if message == "" {
 		message = "Published"
 	}
+	trailers := mark.lines()
 	if author.Agent {
-		message += viaShelley
+		trailers = append([]string{strings.TrimSpace(viaShelley)}, trailers...)
+	}
+	if len(trailers) > 0 {
+		message += "\n\n" + strings.Join(trailers, "\n")
 	}
 	date := when.Format(time.RFC3339)
 	host, err := os.Hostname()

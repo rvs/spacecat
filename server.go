@@ -1,6 +1,7 @@
 package spacecat
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -556,6 +557,8 @@ type publishRequest struct {
 	// Base is the site the files were cut from: links starting with / that
 	// no published file answers are pointed there.
 	Base string `json:"base"`
+	// Thread is the comment thread this version answers.
+	Thread int64 `json:"thread"`
 }
 
 const maxPublish = 64 << 20
@@ -673,8 +676,12 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 			}
 			return nil
 		}
+		mark, err := threadMarkFor(ctx, q, a, req)
+		if err != nil {
+			return err
+		}
 		if req.Draft {
-			return s.proposeDraft(ctx, a, v, req)
+			return s.proposeDraft(ctx, a, v, req, mark)
 		}
 		repo := s.store.repo(a)
 		latest, err := s.latest(ctx, a)
@@ -686,7 +693,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 		}
-		commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, time.Now())
+		commit, err := repo.propose(ctx, latest.Commit, req.Files, meta{a.Title, a.Description, a.Base}, v, req.Message, mark, time.Now())
 		if err != nil {
 			return err
 		}
@@ -855,6 +862,41 @@ type versionJSON struct {
 	Message   string    `json:"message"`
 	Files     []string  `json:"files"`
 	CreatedAt time.Time `json:"created_at"`
+	threadMark
+}
+
+// threadMarkFor says what the version req publishes answers: the thread,
+// who asked, as the service knows them, and the conversation that works on
+// it. What someone who cannot edit asked for may only be a draft.
+func threadMarkFor(ctx context.Context, q *sharedb.Queries, a sharedb.Artifact, req publishRequest) (threadMark, error) {
+	if req.Thread == 0 {
+		return threadMark{}, nil
+	}
+	c, err := q.GetComment(ctx, sharedb.GetCommentParams{ID: req.Thread, ArtifactID: a.ID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return threadMark{}, errf(404, "not_found", "@%s/%s has no thread %d.", a.Owner, a.Slug, req.Thread)
+	}
+	if err != nil {
+		return threadMark{}, err
+	}
+	if c.ParentID != nil {
+		if c, err = q.GetComment(ctx, sharedb.GetCommentParams{ID: *c.ParentID, ArtifactID: a.ID}); err != nil {
+			return threadMark{}, err
+		}
+	}
+	if !c.Asked {
+		return threadMark{}, errf(400, "bad_request", "Thread %d asks nothing of the page's Shelley.", c.ID)
+	}
+	if !req.Draft {
+		r, err := role(ctx, q, Viewer{Name: c.Author}, a)
+		if err != nil {
+			return threadMark{}, err
+		}
+		if r < roleEdit {
+			return threadMark{}, errf(403, "forbidden", "@%s, who asked in thread %d, cannot edit @%s/%s: propose the change as a draft (-draft), for a person to publish.", c.Author, c.ID, a.Owner, a.Slug)
+		}
+	}
+	return threadMark{c.ID, c.Author, cmp.Or(c.ConversationID, req.ConversationID)}, nil
 }
 
 // latest is the page's newest version; the zero version if it has none.
@@ -921,7 +963,7 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		out = append(out, versionJSON{v.Number, v.Commit, v.Author, v.Agent, v.Message, files, v.CreatedAt})
+		out = append(out, versionJSON{v.Number, v.Commit, v.Author, v.Agent, v.Message, files, v.CreatedAt, v.threadMark})
 	}
 	slices.Reverse(out) // newest first
 	writeJSON(w, 200, out)
@@ -951,7 +993,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		commit, err := s.store.repo(a).repropose(ctx, latest.Commit, old.Commit, v, fmt.Sprintf("Restored version %d", old.Number))
+		commit, err := s.store.repo(a).repropose(ctx, latest.Commit, old.Commit, v, fmt.Sprintf("Restored version %d", old.Number), threadMark{})
 		if err != nil {
 			return err
 		}
