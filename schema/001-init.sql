@@ -82,12 +82,15 @@ CREATE TABLE reactions (
 );
 
 -- The newest version each user has read or published. Publishing over a
--- version the user has not seen is refused.
+-- version the user has not seen is refused. An agent's Shelley
+-- conversations each see for themselves ('': a person, or an agent outside
+-- Shelley): one user's conversations do not read for each other.
 CREATE TABLE seen (
     artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
     principal TEXT NOT NULL,
+    conversation TEXT NOT NULL DEFAULT '',
     version INTEGER NOT NULL,
-    PRIMARY KEY (artifact_id, principal)
+    PRIMARY KEY (artifact_id, principal, conversation)
 );
 
 -- A saved look: a short Markdown note of colours, fonts and tone that agents
@@ -131,3 +134,20 @@ CREATE TABLE notices (
     pushed BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE INDEX notices_by_recipient ON notices (recipient, seen, id);
+
+-- Notes for agents: a version the page's conversation published asks it,
+-- in a side conversation (a Shelley /btw), for the page's AGENTS.md.
+-- spacecat deliver starts that conversation and brings its answer.
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id INTEGER NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL, -- the one the notes are for
+    -- The side conversation; empty until deliver starts it. Later
+    -- conversations on the page may ask it how the page came about.
+    conversation_id TEXT NOT NULL DEFAULT '',
+    -- done: its answer was brought, or failed, or newer notes were asked for.
+    done BOOLEAN NOT NULL DEFAULT FALSE,
+    -- failed: why there are no notes from it, shown on the page.
+    failed TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX notes_by_artifact ON notes (artifact_id, version);

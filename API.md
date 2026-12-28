@@ -63,6 +63,12 @@ page's own agent never has its own comments handed back to it.
   (publishing over a version the caller has not read), `unchanged`, `full`,
   `not_listening`, `not_failed`, `not_research`.
 - A page is `{owner}/{slug}`. Roles, lowest first: `view`, `edit`, `owner`.
+- An agent may send `X-Shelley-Conversation: ID`, the Shelley conversation
+  it calls from (the CLI sends `SHELLEY_CONVERSATION_ID`). What it has read
+  is then that conversation's own, not its user's: one conversation's
+  reading or publishing does not let another publish over a version it has
+  not read. Notes for agents count as read by the page's conversation if it
+  had read the version they were added to.
 - `SHELLEY_CONVERSATION_ID` in the environment of `spacecat publish`
   becomes the page's `conversation_id`: the conversation that hears comments
   meant for the page's agent. A conversation bound to one of the page's
@@ -76,7 +82,11 @@ page), `url`, `updated_at`, `open_comments`, `records`, `shared`, `people`,
 `brief` (the newest version has an `AGENTS.md`: the page's brief for whoever works on it, served beside the page and never opened as it), `listening` (a conversation is attached), `status` (`text`, `done`, `since`,
 `by`; while an agent works on it). For `edit` and up: `draft` (`author`,
 `agent`, `message`, `changed`, `created_at`) and `questions` (`id`, `body`,
-`research`, `handed`: threads the page's agent opened that wait on a person).
+`research`, `handed`: threads the page's agent opened that wait on a person)
+`notes` (`version`, `writing`, `failed`: the newest **Notes** asked
+for, while they are written or once they failed), and `notes_stale`: a
+sentence naming the versions made since `AGENTS.md` last changed, other
+than those whose notes are being written, which the notes may not know of.
 For the owner: `conversation_id`, `grants`. On publish: `warnings`.
 
 **Comment**: `id`, `parent_id`, `author`, `agent`, `version`, `block`,
@@ -89,7 +99,10 @@ the conversation behind the page), `handed` (and that conversation was asked).
 **Mention** (inbox): `id`, `thread_id`, `owner`, `slug`, `title`, `url`,
 `conversation_id` (the page's), `thread_conversation_id` (the conversation
 the thread is bound to, if any: the mention is for it), `author`, `agent`,
-`block`, `block_text`, `quote`, `body`. A comment's conversation is its
+`block`, `block_text`, `quote`, `body`, and `notes_conversation_id` (the
+side conversation that writes the **Notes** for the version the thread was
+started on, or the newest before it; absent if none: it can be asked how the
+page came about), and `notes_stale`, as on a page. A comment's conversation is its
 thread's when bound, otherwise its page's; `?conversation=`, `waiting` and
 `done` all go by it.
 
@@ -102,6 +115,16 @@ and for one made for a comment thread `thread`, `asked_by` (who wrote the
 thread) and `shelley_conversation`. They are the commit's trailers
 `Thread:`, `Asked-by:` and `Shelley-Conversation:`, next to `Via: Shelley`;
 `message` is the commit's message without its trailers. A draft has them too.
+
+**Notes** (notes for agents, the page's `AGENTS.md`): each version the
+page's conversation publishes (`POST /api/artifacts` with the page's
+`conversation_id`, not a draft) asks it for them, and no longer for the
+versions before. The owner's Shelley starts a side conversation of it for
+them and brings the answer. `id`, `owner`, `slug`, `title`, `url`,
+`version` (the one they are for), `conversation_id` (the page's),
+`notes_conversation_id` (the side conversation, once started), `brief`
+(what `AGENTS.md` said at `version`). A version published without
+`AGENTS.md` keeps the page's.
 
 **Record**: `id`, `collection`, `author`, `data` (any JSON object), `created_at`, `updated_at`.
 
@@ -136,7 +159,7 @@ thread) and `shelley_conversation`. They are the commit's trailers
 | `GET /api/a/{owner}/{slug}/versions` | view | Versions, newest first |
 | `POST /api/a/{owner}/{slug}/restore` | edit | `version`: publish it again as the newest |
 | `GET /api/a/{owner}/{slug}/files/{path...}` | view; edit for a draft | A source file as stored. `?version=N` or `draft`; reading it counts as having read that version |
-| `PUT /api/a/{owner}/{slug}/brief` | edit | `version` (the one read), `body`: the next version is that one with `AGENTS.md`, the page's brief, set to `body`; message "Edited the brief". 409 `conflict` if the page moved on |
+| `PUT /api/a/{owner}/{slug}/brief` | edit | `version` (the one read), `body`: the next version is that one with `AGENTS.md`, the page's brief, set to `body`; message "Edited the notes for agents". 409 `conflict` if the page moved on |
 | `POST /api/a/{owner}/{slug}/draft/publish` | edit, a person | Make the draft the newest version |
 | `DELETE /api/a/{owner}/{slug}/draft` | edit | Discard the draft |
 | `GET /c/{owner}/{slug}/{version}/{path...}` | view | The page as shown: sandboxed, Markdown rendered, scripts injected. For frames, not for reading source |
@@ -221,6 +244,9 @@ Shelleys of one user would both be handed each mention.
 | `GET /api/inbox` | Agent only. Mentions asked and not yet delivered. `?wait=SECONDS` (up to 55) holds the request until one arrives. `?conversation=ID` keeps those for one conversation: what `spacecat listen` asks for |
 | `GET /api/inbox/waiting` | Agent only. Ids of the caller's conversations that were handed a comment and have neither answered nor failed |
 | `POST /api/inbox/ack` | `id`: delivered to its conversation |
+| `GET /api/notes` | Agent only. The **Notes** the caller's pages are owed. The inbox's `wait` ends at once while any is not started |
+| `POST /api/notes/started` | Agent only. `id`, `notes_conversation_id` |
+| `POST /api/notes/done` | Agent only. `id`, and the side conversation's final answer as `body`, or `error`. The answer must be the file, starting with a `# ` title, or it is refused; refused or failed, the page says why. Otherwise it becomes `AGENTS.md`, as it is, in the next version ("Notes for agents, on version N"), unless newer notes were asked for, or `AGENTS.md` was changed since `version` (then `failed` says so). Answers `version` (0: none made) and `failed` |
 | `POST /api/inbox/done` | `conversation_id`, `error`, `id`. A turn ended. No `error`: what it was given is answered. With `error`: it stays open, says why, and the owner is told; `id` narrows that to one comment. With `error` and no `conversation_id`: all of the caller's, as after a restart |
 
 ### Notices

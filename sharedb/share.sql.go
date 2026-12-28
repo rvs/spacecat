@@ -29,6 +29,22 @@ func (q *Queries) AddReaction(ctx context.Context, arg AddReactionParams) (int64
 	return result.RowsAffected()
 }
 
+const askNotes = `-- name: AskNotes :exec
+INSERT INTO notes (artifact_id, version) VALUES (?, ?)
+`
+
+type AskNotesParams struct {
+	ArtifactID int64 `json:"artifact_id"`
+	Version    int64 `json:"version"`
+}
+
+// The page's conversation published version: notes are asked for it, and
+// no longer for the versions before.
+func (q *Queries) AskNotes(ctx context.Context, arg AskNotesParams) error {
+	_, err := q.db.ExecContext(ctx, askNotes, arg.ArtifactID, arg.Version)
+	return err
+}
+
 const countRecords = `-- name: CountRecords :one
 SELECT COUNT(*) FROM records WHERE artifact_id = ?
 `
@@ -305,6 +321,20 @@ func (q *Queries) DeleteRecord(ctx context.Context, id int64) error {
 	return err
 }
 
+const finishNotes = `-- name: FinishNotes :exec
+UPDATE notes SET done = TRUE, failed = ? WHERE id = ?
+`
+
+type FinishNotesParams struct {
+	Failed string `json:"failed"`
+	ID     int64  `json:"id"`
+}
+
+func (q *Queries) FinishNotes(ctx context.Context, arg FinishNotesParams) error {
+	_, err := q.db.ExecContext(ctx, finishNotes, arg.Failed, arg.ID)
+	return err
+}
+
 const getArtifact = `-- name: GetArtifact :one
 SELECT id, owner, slug, title, description, access, conversation_id, base, status, created_at, updated_at FROM artifacts WHERE owner = ? AND slug = ?
 `
@@ -455,6 +485,29 @@ func (q *Queries) GetLook(ctx context.Context, arg GetLookParams) (Look, error) 
 	return i, err
 }
 
+const getNotes = `-- name: GetNotes :one
+SELECT n.id, n.artifact_id, n.version, n.conversation_id, n.done, n.failed FROM notes n JOIN artifacts a ON a.id = n.artifact_id WHERE n.id = ? AND a.owner = ?
+`
+
+type GetNotesParams struct {
+	ID    int64  `json:"id"`
+	Owner string `json:"owner"`
+}
+
+func (q *Queries) GetNotes(ctx context.Context, arg GetNotesParams) (Note, error) {
+	row := q.db.QueryRowContext(ctx, getNotes, arg.ID, arg.Owner)
+	var i Note
+	err := row.Scan(
+		&i.ID,
+		&i.ArtifactID,
+		&i.Version,
+		&i.ConversationID,
+		&i.Done,
+		&i.Failed,
+	)
+	return i, err
+}
+
 const getRecord = `-- name: GetRecord :one
 SELECT id, artifact_id, collection, author, data, created_at, updated_at FROM records WHERE id = ? AND artifact_id = ?
 `
@@ -480,16 +533,17 @@ func (q *Queries) GetRecord(ctx context.Context, arg GetRecordParams) (Record, e
 }
 
 const getSeen = `-- name: GetSeen :one
-SELECT version FROM seen WHERE artifact_id = ? AND principal = ?
+SELECT version FROM seen WHERE artifact_id = ? AND principal = ? AND conversation = ?
 `
 
 type GetSeenParams struct {
-	ArtifactID int64  `json:"artifact_id"`
-	Principal  string `json:"principal"`
+	ArtifactID   int64  `json:"artifact_id"`
+	Principal    string `json:"principal"`
+	Conversation string `json:"conversation"`
 }
 
 func (q *Queries) GetSeen(ctx context.Context, arg GetSeenParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getSeen, arg.ArtifactID, arg.Principal)
+	row := q.db.QueryRowContext(ctx, getSeen, arg.ArtifactID, arg.Principal, arg.Conversation)
 	var version int64
 	err := row.Scan(&version)
 	return version, err
@@ -510,6 +564,24 @@ func (q *Queries) IsThreadConversation(ctx context.Context, arg IsThreadConversa
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const latestNotes = `-- name: LatestNotes :one
+SELECT id, artifact_id, version, conversation_id, done, failed FROM notes WHERE artifact_id = ? ORDER BY version DESC, id DESC LIMIT 1
+`
+
+func (q *Queries) LatestNotes(ctx context.Context, artifactID int64) (Note, error) {
+	row := q.db.QueryRowContext(ctx, latestNotes, artifactID)
+	var i Note
+	err := row.Scan(
+		&i.ID,
+		&i.ArtifactID,
+		&i.Version,
+		&i.ConversationID,
+		&i.Done,
+		&i.Failed,
+	)
+	return i, err
 }
 
 const listArtifacts = `-- name: ListArtifacts :many
@@ -838,6 +910,61 @@ func (q *Queries) ListMigrations(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, name)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNotes = `-- name: ListNotes :many
+SELECT n.id, n.artifact_id, n.version, n.conversation_id, n.done, n.failed, a.owner, a.slug, a.title, a.conversation_id AS page_conversation_id
+FROM notes n JOIN artifacts a ON a.id = n.artifact_id
+WHERE a.owner = ? AND NOT n.done AND a.conversation_id != ''
+ORDER BY n.id
+`
+
+type ListNotesRow struct {
+	ID                 int64  `json:"id"`
+	ArtifactID         int64  `json:"artifact_id"`
+	Version            int64  `json:"version"`
+	ConversationID     string `json:"conversation_id"`
+	Done               bool   `json:"done"`
+	Failed             string `json:"failed"`
+	Owner              string `json:"owner"`
+	Slug               string `json:"slug"`
+	Title              string `json:"title"`
+	PageConversationID string `json:"page_conversation_id"`
+}
+
+// The notes the owner's Shelley is to start or bring.
+func (q *Queries) ListNotes(ctx context.Context, owner string) ([]ListNotesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNotes, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNotesRow{}
+	for rows.Next() {
+		var i ListNotesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ArtifactID,
+			&i.Version,
+			&i.ConversationID,
+			&i.Done,
+			&i.Failed,
+			&i.Owner,
+			&i.Slug,
+			&i.Title,
+			&i.PageConversationID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1213,6 +1340,24 @@ func (q *Queries) MarkThreadAnswered(ctx context.Context, thread int64) error {
 	return err
 }
 
+const notesConversation = `-- name: NotesConversation :one
+SELECT CAST(COALESCE((SELECT conversation_id FROM notes
+  WHERE artifact_id = ? AND version <= ? AND conversation_id != '' ORDER BY version DESC LIMIT 1), '') AS TEXT)
+`
+
+type NotesConversationParams struct {
+	ArtifactID int64 `json:"artifact_id"`
+	Version    int64 `json:"version"`
+}
+
+// The side conversation of the newest notes asked for up to the version.
+func (q *Queries) NotesConversation(ctx context.Context, arg NotesConversationParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, notesConversation, arg.ArtifactID, arg.Version)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const peekLinkCode = `-- name: PeekLinkCode :one
 SELECT username FROM link_codes WHERE code = ? AND expires_at > CURRENT_TIMESTAMP
 `
@@ -1322,18 +1467,24 @@ func (q *Queries) SetLink(ctx context.Context, arg SetLinkParams) error {
 }
 
 const setSeen = `-- name: SetSeen :exec
-INSERT INTO seen (artifact_id, principal, version) VALUES (?, ?, ?)
-ON CONFLICT (artifact_id, principal) DO UPDATE SET version = MAX(seen.version, excluded.version)
+INSERT INTO seen (artifact_id, principal, conversation, version) VALUES (?, ?, ?, ?)
+ON CONFLICT (artifact_id, principal, conversation) DO UPDATE SET version = MAX(seen.version, excluded.version)
 `
 
 type SetSeenParams struct {
-	ArtifactID int64  `json:"artifact_id"`
-	Principal  string `json:"principal"`
-	Version    int64  `json:"version"`
+	ArtifactID   int64  `json:"artifact_id"`
+	Principal    string `json:"principal"`
+	Conversation string `json:"conversation"`
+	Version      int64  `json:"version"`
 }
 
 func (q *Queries) SetSeen(ctx context.Context, arg SetSeenParams) error {
-	_, err := q.db.ExecContext(ctx, setSeen, arg.ArtifactID, arg.Principal, arg.Version)
+	_, err := q.db.ExecContext(ctx, setSeen,
+		arg.ArtifactID,
+		arg.Principal,
+		arg.Conversation,
+		arg.Version,
+	)
 	return err
 }
 
@@ -1348,6 +1499,34 @@ type SetThreadConversationParams struct {
 
 func (q *Queries) SetThreadConversation(ctx context.Context, arg SetThreadConversationParams) error {
 	_, err := q.db.ExecContext(ctx, setThreadConversation, arg.ConversationID, arg.ID)
+	return err
+}
+
+const startNotes = `-- name: StartNotes :exec
+UPDATE notes SET conversation_id = ? WHERE id = ? AND conversation_id = ''
+`
+
+type StartNotesParams struct {
+	ConversationID string `json:"conversation_id"`
+	ID             int64  `json:"id"`
+}
+
+func (q *Queries) StartNotes(ctx context.Context, arg StartNotesParams) error {
+	_, err := q.db.ExecContext(ctx, startNotes, arg.ConversationID, arg.ID)
+	return err
+}
+
+const supersedeNotes = `-- name: SupersedeNotes :exec
+UPDATE notes SET done = TRUE WHERE artifact_id = ? AND version < ?
+`
+
+type SupersedeNotesParams struct {
+	ArtifactID int64 `json:"artifact_id"`
+	Version    int64 `json:"version"`
+}
+
+func (q *Queries) SupersedeNotes(ctx context.Context, arg SupersedeNotesParams) error {
+	_, err := q.db.ExecContext(ctx, supersedeNotes, arg.ArtifactID, arg.Version)
 	return err
 }
 

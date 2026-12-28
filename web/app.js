@@ -296,7 +296,8 @@ function renderBar() {
       "aria-label": "Argue a case from this report", onclick: argueDialog }, "📣", h("span", { class: "wide" }, " Argue a case")),
     a.listening && h("span", { class: "chip wide", title: "Mention @shelley in a comment and the conversation that made this page will get it." }, "🐚 @shelley listens"),
     h("span", { class: "spacer" }),
-    a.version > 0 && (a.brief || canEdit()) && h("button", { class: "chip", title: "The page's brief", onclick: briefDialog }, "📋", h("span", { class: "wide" }, a.brief ? " Brief" : " Add a brief")),
+    a.version > 0 && (a.brief || canEdit()) && h("button", { class: "chip", title: "Notes for agents", onclick: briefDialog },
+      a.notes?.failed ? "⚠️" : a.notes?.writing ? "✍️" : "📋", h("span", { class: "wide" }, a.brief || a.notes ? " Notes for agents" : " Add notes for agents")),
     a.version > 0 && h("button", { class: "chip wide", title: "Version history", onclick: versionsMenu }, S.viewing === "draft" ? "draft" : "v" + (S.viewing || a.version)),
     a.records > 0 && h("button", { class: "chip", title: "What readers saved through this page", onclick: recordsDialog }, "📥 ", a.records, h("span", { class: "wide" }, a.records === 1 ? " answer" : " answers")),
     h("button", { class: "icon", title: "Comments", "aria-label": `Comments, ${n} open`, onclick: () => { S.rail = !S.rail; render(); } },
@@ -389,8 +390,9 @@ function confirmDelete() {
   ), barEl.querySelector(".btn.primary"));
 }
 
-// The brief, AGENTS.md: what whoever works on the page next starts from.
-// Editors change it in place, as a new version.
+// The notes for agents, AGENTS.md: what whoever works on the page next
+// starts from. The page's Shelley writes them after it publishes; editors
+// change them in place, as a new version.
 async function briefDialog(e) {
   const anchor = e.currentTarget;
   const version = S.art.version;
@@ -400,14 +402,18 @@ async function briefDialog(e) {
     if (!res.ok) return fail(new Error((await res.json()).error));
     body = await res.text();
   }
-  const text = h("textarea", { class: "input", rows: 16, readOnly: !canEdit(), "aria-label": "The page's brief",
+  const text = h("textarea", { class: "input", rows: 16, readOnly: !canEdit(), "aria-label": "Notes for agents",
     placeholder: "What the page is for, its sources, the decisions made and why, how to work on it, what is out of scope." });
   text.value = body;
   const save = () => api("PUT", S.path + "/brief", { version, body: text.value })
-    .then(() => { closePop(); toast(`Brief saved as v${version + 1}`); refresh(); }, fail);
+    .then(() => { closePop(); toast(`Notes saved as v${version + 1}`); refresh(); }, fail);
+  const n = S.art.notes;
   openPop(h("div", { class: "pop wide-pop brief" },
-    h("h2", null, "Brief"),
+    h("h2", null, "Notes for agents"),
     h("p", { class: "sub" }, "AGENTS.md: whoever works on this page next, and the Shelley that answers a comment, starts from it. Readers never open it as the page."),
+    n?.writing && h("p", { class: "sub", role: "status" }, `Shelley is writing the notes for v${n.version}; they come as the next version.`),
+    n?.failed && h("p", { class: "sub", role: "alert" }, `Shelley wrote no notes for v${n.version}: ${n.failed}`),
+    S.art.notes_stale && h("p", { class: "sub", role: "status" }, S.art.notes_stale),
     text,
     canEdit() && h("div", { class: "row" }, h("span", { class: "spacer" }),
       h("button", { class: "btn", onclick: closePop }, "Cancel"),

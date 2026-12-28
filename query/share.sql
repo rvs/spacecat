@@ -110,11 +110,11 @@ UPDATE comments SET delivered = TRUE
 WHERE comments.id = ? AND artifact_id IN (SELECT a.id FROM artifacts a WHERE a.owner = ?);
 
 -- name: SetSeen :exec
-INSERT INTO seen (artifact_id, principal, version) VALUES (?, ?, ?)
-ON CONFLICT (artifact_id, principal) DO UPDATE SET version = MAX(seen.version, excluded.version);
+INSERT INTO seen (artifact_id, principal, conversation, version) VALUES (?, ?, ?, ?)
+ON CONFLICT (artifact_id, principal, conversation) DO UPDATE SET version = MAX(seen.version, excluded.version);
 
 -- name: GetSeen :one
-SELECT version FROM seen WHERE artifact_id = ? AND principal = ?;
+SELECT version FROM seen WHERE artifact_id = ? AND principal = ? AND conversation = ?;
 
 -- name: SetCommentAsked :exec
 UPDATE comments SET asked = TRUE WHERE id = ?;
@@ -221,3 +221,35 @@ UPDATE comments SET conversation_id = ? WHERE id = ?;
 -- name: IsThreadConversation :one
 -- Whether the conversation works on one of the page's threads.
 SELECT EXISTS (SELECT 1 FROM comments WHERE artifact_id = ? AND conversation_id = ? AND parent_id IS NULL);
+
+-- name: AskNotes :exec
+-- The page's conversation published version: notes are asked for it, and
+-- no longer for the versions before.
+INSERT INTO notes (artifact_id, version) VALUES (?, ?);
+
+-- name: SupersedeNotes :exec
+UPDATE notes SET done = TRUE WHERE artifact_id = ? AND version < ?;
+
+-- name: ListNotes :many
+-- The notes the owner's Shelley is to start or bring.
+SELECT n.*, a.owner, a.slug, a.title, a.conversation_id AS page_conversation_id
+FROM notes n JOIN artifacts a ON a.id = n.artifact_id
+WHERE a.owner = ? AND NOT n.done AND a.conversation_id != ''
+ORDER BY n.id;
+
+-- name: GetNotes :one
+SELECT n.* FROM notes n JOIN artifacts a ON a.id = n.artifact_id WHERE n.id = ? AND a.owner = ?;
+
+-- name: StartNotes :exec
+UPDATE notes SET conversation_id = ? WHERE id = ? AND conversation_id = '';
+
+-- name: FinishNotes :exec
+UPDATE notes SET done = TRUE, failed = ? WHERE id = ?;
+
+-- name: LatestNotes :one
+SELECT * FROM notes WHERE artifact_id = ? ORDER BY version DESC, id DESC LIMIT 1;
+
+-- name: NotesConversation :one
+-- The side conversation of the newest notes asked for up to the version.
+SELECT CAST(COALESCE((SELECT conversation_id FROM notes
+  WHERE artifact_id = ? AND version <= ? AND conversation_id != '' ORDER BY version DESC LIMIT 1), '') AS TEXT);

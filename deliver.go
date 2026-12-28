@@ -54,9 +54,11 @@ var sweepEvery = 15 * time.Second
 // ctx ends. One that Shelley does not take is reported on the page. While
 // conversations owe answers it also looks at them, which is what notices a
 // Shelley that died mid-turn and a conversation whose turn ends run no hook.
+// And it asks for, and brings, the notes for agents of what the pages'
+// conversations publish.
 //
-// With clone, a thread that has no conversation yet gets one: a child of
-// the page's, working in a clone of the page that clone makes.
+// With clone, a thread that has no conversation yet gets one of its own,
+// working in a clone of the page that clone makes.
 func deliver(ctx context.Context, c *client.Client, shelley string, clone func(ctx context.Context, ref, dir string, thread int64) error, log io.Writer) error {
 	wait := 55
 	for {
@@ -109,8 +111,12 @@ func deliver(ctx context.Context, c *client.Client, shelley string, clone func(c
 				fmt.Fprintf(log, "conversation %s: %v\n", id, err)
 			}
 		}
+		owed, err := notes(ctx, c, shelley, log)
+		if err != nil {
+			return cmp.Or(ctx.Err(), err)
+		}
 		wait = 55
-		if len(waiting) > 0 {
+		if len(waiting) > 0 || owed {
 			wait = max(1, int(sweepEvery/time.Second))
 		}
 	}
@@ -119,10 +125,10 @@ func deliver(ctx context.Context, c *client.Client, shelley string, clone func(c
 // threadError is why a thread got no conversation, to be shown on the page.
 type threadError struct{ error }
 
-// startThread gives the mention's thread a conversation of its own: a
-// page-thread child of the page's, working in a clone of the page kept
-// for the thread, and binds the thread to it. Shelley refuses a second
-// one for the same thread (exit 2), naming the first, and that one is bound.
+// startThread gives the mention's thread a conversation of its own: an
+// ordinary one, working in a clone of the page kept for the thread, which
+// reads the page's AGENTS.md as any conversation there does. The thread is
+// bound to it.
 func startThread(ctx context.Context, c *client.Client, shelley string, clone func(ctx context.Context, ref, dir string, thread int64) error, m client.Mention) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -138,23 +144,89 @@ func startThread(ctx context.Context, c *client.Client, shelley string, clone fu
 			return "", threadError{fmt.Errorf("could not clone %s for the thread: %v", page, err)}
 		}
 	}
-	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, shelley, "client", "page-thread", "-c", m.ConversationID, "-page", page,
-		"-thread", strconv.FormatInt(m.ThreadID, 10), "-cwd", dir, "-from", "spacecat", "-p", m.ThreadText())
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	ran := cmd.Run()
 	var made struct {
 		ConversationID string `json:"conversation_id"`
 	}
-	if json.Unmarshal(out.Bytes(), &made) != nil || made.ConversationID == "" {
-		msg := strings.TrimSpace(errb.String() + " " + out.String())
-		if ran == nil || msg == "" {
-			msg = fmt.Sprint("shelley client page-thread: ", ran, " ", msg)
-		}
-		return m.ConversationID, threadError{fmt.Errorf("%s", strings.TrimSpace(msg))}
+	if err := chat(ctx, shelley, &made, "-cwd", dir, "-tag", "page:"+page, "-from", "spacecat", "-p", m.ThreadText()); err != nil {
+		return m.ConversationID, threadError{err}
 	}
 	bind := fmt.Sprintf("/api/a/%s/%s/comments/%d/conversation", m.Owner, m.Slug, m.ThreadID)
 	return made.ConversationID, c.Do(ctx, "POST", bind, map[string]string{"conversation_id": made.ConversationID}, nil)
+}
+
+// chat runs `shelley client chat ARGS` and decodes what it prints into
+// out, which must then name a conversation.
+func chat(ctx context.Context, shelley string, out any, args ...string) error {
+	var stdout, errb bytes.Buffer
+	cmd := exec.CommandContext(ctx, shelley, append([]string{"client", "chat"}, args...)...)
+	cmd.Stdout, cmd.Stderr = &stdout, &errb
+	ran := cmd.Run()
+	if ran == nil && json.Unmarshal(stdout.Bytes(), out) == nil && strings.Contains(stdout.String(), `"conversation_id"`) {
+		return nil
+	}
+	return fmt.Errorf("shelley client chat: %v %s", ran, strings.TrimSpace(errb.String()+" "+stdout.String()))
+}
+
+// notesHistory is how many of the page's conversation's latest messages
+// the side conversation that writes its notes sees: in effect all of what
+// the conversation's own model had in view.
+const notesHistory = 1000
+
+// notes does what is owed of the page's notes for agents: asks the page's
+// conversation for them, in a side conversation, or brings the answer of
+// one whose turn ended. It says whether any are still owed.
+func notes(ctx context.Context, c *client.Client, shelley string, log io.Writer) (bool, error) {
+	var owed []client.Notes
+	if err := c.Do(ctx, "GET", "/api/notes", nil, &owed); err != nil {
+		return false, err
+	}
+	for _, n := range owed {
+		page := fmt.Sprintf("@%s/%s version %d", n.Owner, n.Slug, n.Version)
+		if n.NotesConversationID == "" {
+			var made struct {
+				Btw struct {
+					ConversationID string `json:"conversation_id"`
+				} `json:"btw"`
+			}
+			err := chat(ctx, shelley, &made, "-c", n.ConversationID, "-btw-history", strconv.Itoa(notesHistory), "-from", "spacecat", "-p", n.Question())
+			if err == nil && made.Btw.ConversationID == "" {
+				err = fmt.Errorf("shelley client chat started no /btw")
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					fmt.Fprintf(log, "notes for %s: %v\n", page, err)
+				}
+				// A Shelley that is down now is asked again later.
+				continue
+			}
+			fmt.Fprintf(log, "notes for %s → conversation %s\n", page, made.Btw.ConversationID)
+			if err := c.Do(ctx, "POST", "/api/notes/started", map[string]any{"id": n.ID, "notes_conversation_id": made.Btw.ConversationID}, nil); err != nil {
+				return true, err
+			}
+			continue
+		}
+		answer, failure, ended, err := lastAnswer(ctx, shelley, n.NotesConversationID)
+		if err != nil || !ended {
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintf(log, "notes for %s: %v\n", page, err)
+			}
+			continue
+		}
+		var got struct {
+			Version int64  `json:"version"`
+			Failed  string `json:"failed"`
+		}
+		if err := c.Do(ctx, "POST", "/api/notes/done", map[string]any{"id": n.ID, "body": answer, "error": failure}, &got); err != nil {
+			return true, err
+		}
+		switch {
+		case got.Failed != "":
+			fmt.Fprintf(log, "notes for %s: %s\n", page, got.Failed)
+		case got.Version > 0:
+			fmt.Fprintf(log, "notes for %s → version %d\n", page, got.Version)
+		}
+	}
+	return len(owed) > 0, nil
 }
 
 // turnEnded reports the end of a turn, as Shelley's end-of-turn hook tells
@@ -177,9 +249,20 @@ func turnEnded(ctx context.Context, c *client.Client, shelley string, event io.R
 // its last turn went: it ended, it broke off with an error, or it was cut
 // off (Shelley stopped).
 func settle(ctx context.Context, c *client.Client, shelley, conversation string) error {
+	_, failure, ended, err := lastAnswer(ctx, shelley, conversation)
+	if err != nil || !ended {
+		return err
+	}
+	return c.Do(ctx, "POST", "/api/inbox/done", map[string]string{"conversation_id": conversation, "error": failure}, nil)
+}
+
+// lastAnswer looks at a conversation. Once it is not working, ended is
+// true, and either answer is the text of its last turn's final message or
+// failure says why that turn has none.
+func lastAnswer(ctx context.Context, shelley, conversation string) (answer, failure string, ended bool, err error) {
 	out, err := run(ctx, shelley, "client", "read", "-full", conversation)
 	if err != nil {
-		return err
+		return "", "", false, err
 	}
 	working, failure := false, "Shelley stopped before it answered"
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -197,25 +280,28 @@ func settle(ctx context.Context, c *client.Client, shelley, conversation string)
 			continue
 		}
 		working = m.Conversation.Working
+		var texts []string
+		for _, part := range m.LLMData.Content {
+			if part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		}
 		switch {
 		case m.Type == "error":
-			failure = "Shelley stopped before it answered"
-			for _, part := range m.LLMData.Content {
-				if part.Text != "" {
-					failure = part.Text
-					break
-				}
+			answer, failure = "", "Shelley stopped before it answered"
+			if len(texts) > 0 {
+				failure = texts[0]
 			}
 		case m.Type == "agent" && m.EndOfTurn:
-			failure = ""
+			answer, failure = strings.Join(texts, "\n\n"), ""
 		case m.Type == "agent" || m.Type == "user":
-			failure = "Shelley stopped before it answered"
+			answer, failure = "", "Shelley stopped before it answered"
 		}
 	}
 	if working {
-		return nil
+		return "", "", false, nil
 	}
-	return c.Do(ctx, "POST", "/api/inbox/done", map[string]string{"conversation_id": conversation, "error": failure}, nil)
+	return answer, failure, true, nil
 }
 
 const deliverUnit = `[Unit]
