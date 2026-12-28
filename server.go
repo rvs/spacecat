@@ -170,6 +170,10 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 			}
 			if err != nil {
 				slog.Warn("request refused", "method", r.Method, "path", r.URL.Path, "viewer", viewerName(r), "host", viewerOf(r).Host, "error", err)
+				if strings.HasPrefix(r.URL.Path, "/git/") {
+					writeGitErr(w, err)
+					return
+				}
 				writeErr(w, err)
 			}
 		})
@@ -218,6 +222,7 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 	api("GET /c/{owner}/{slug}/{version}/{path...}", s.handleContent)
 	api("GET /git/{owner}/{repo}/info/refs", s.handleGitRefs)
 	api("POST /git/{owner}/{repo}/git-upload-pack", s.handleGitUploadPack)
+	api("POST /git/{owner}/{repo}/git-receive-pack", s.handleGitReceivePack)
 	api("GET /link", s.handleLinkPage)
 	api("POST /link", s.handleLink)
 
@@ -272,6 +277,10 @@ func (s *Server) Handler(browser bool, identify func(*http.Request) (Viewer, err
 			slog.Warn("caller refused", "method", r.Method, "path", r.URL.Path, "error", err)
 			if err.Status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", `Basic realm="spacecat"`)
+			}
+			if strings.HasPrefix(r.URL.Path, "/git/") {
+				writeGitErr(w, err)
+				return
 			}
 			writeErr(w, err)
 			return
