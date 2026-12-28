@@ -51,7 +51,8 @@ PAGE is a slug of yours, @owner/slug, or the page's address.
   comments PAGE [-all]        threads, with the ids to reply to
   listen                      wait for a comment that asks @shelley (run it in the background)
   setup                       tie your Shelley to this service: comments reach conversations by themselves
-  deliver                     what setup keeps running: posts comments into Shelley conversations
+  deliver [-threads]          what setup keeps running: posts comments into Shelley conversations;
+                              -threads: one conversation per thread, in a clone of the page
   turn-ended                  what Shelley's end-of-turn hook runs
   comment PAGE [-block ID] [-quote WORDS] [-research] TEXT
   reply PAGE ID TEXT
@@ -344,10 +345,18 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 
 	case "deliver":
 		shelley := fl.String("shelley", "shelley", "the shelley command")
-		if err := need(parse(), 0, "[-shelley COMMAND]"); err != nil {
+		threads := fl.Bool("threads", false, "give each thread a conversation of its own, in a clone of the page (needs a Shelley with `client page-thread`)")
+		if err := need(parse(), 0, "[-threads] [-shelley COMMAND]"); err != nil {
 			return err
 		}
-		return deliver(ctx, c, *shelley, stderr)
+		var clone func(ctx context.Context, ref, dir string, thread int64) error
+		if *threads {
+			clone = func(ctx context.Context, ref, dir string, thread int64) error {
+				_, err := clonePage(ctx, c, me.Name, me.BaseURL, ref, dir, thread, io.Discard, io.Discard)
+				return err
+			}
+		}
+		return deliver(ctx, c, *shelley, clone, stderr)
 
 	case "turn-ended":
 		shelley := fl.String("shelley", "shelley", "the shelley command")
