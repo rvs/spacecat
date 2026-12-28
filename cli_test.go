@@ -28,6 +28,8 @@ type sock struct {
 
 func newSock(t *testing.T) *sock {
 	t.Helper()
+	// Tests run inside Shelley too; a test that wants a conversation says so.
+	t.Setenv("SHELLEY_CONVERSATION_ID", "")
 	w := newWorld(t)
 	path := filepath.Join(t.TempDir(), "s.sock")
 	ln, err := net.Listen("unix", path)

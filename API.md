@@ -72,7 +72,7 @@ page's own agent never has its own comments handed back to it.
 **Page**: `owner`, `slug`, `title`, `description`, `access` (`restricted` |
 `everyone`), `role` (the caller's), `version` (0: only a "working on it"
 page), `url`, `updated_at`, `open_comments`, `records`, `shared`, `people`,
-`listening` (a conversation is attached), `status` (`text`, `done`, `since`,
+`brief` (the newest version has an `AGENTS.md`: the page's brief for whoever works on it, served beside the page and never opened as it), `listening` (a conversation is attached), `status` (`text`, `done`, `since`,
 `by`; while an agent works on it). For `edit` and up: `draft` (`author`,
 `agent`, `message`, `changed`, `created_at`) and `questions` (`id`, `body`,
 `research`, `handed`: threads the page's agent opened that wait on a person).
@@ -127,6 +127,7 @@ the conversation behind the page), `handed` (and that conversation was asked).
 | `GET /api/a/{owner}/{slug}/versions` | view | Versions, newest first |
 | `POST /api/a/{owner}/{slug}/restore` | edit | `version`: publish it again as the newest |
 | `GET /api/a/{owner}/{slug}/files/{path...}` | view; edit for a draft | A source file as stored. `?version=N` or `draft`; reading it counts as having read that version |
+| `PUT /api/a/{owner}/{slug}/brief` | edit | `version` (the one read), `body`: the next version is that one with `AGENTS.md`, the page's brief, set to `body`; message "Edited the brief". 409 `conflict` if the page moved on |
 | `POST /api/a/{owner}/{slug}/draft/publish` | edit, a person | Make the draft the newest version |
 | `DELETE /api/a/{owner}/{slug}/draft` | edit | Discard the draft |
 | `GET /c/{owner}/{slug}/{version}/{path...}` | view | The page as shown: sandboxed, Markdown rendered, scripts injected. For frames, not for reading source |

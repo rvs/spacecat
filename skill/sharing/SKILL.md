@@ -72,6 +72,17 @@ spacecat publish report.html -m "Added the p99 chart"   # same file again: a new
   it in the folder. Libraries, fonts and images load over HTTPS.
 - Publishing from a conversation ties the page to it: comments that mention
   `@shelley` come back to you there (see below).
+- **Give the page a brief.** Publish a folder with the page and an
+  `AGENTS.md` beside it. Whoever works on the page next starts from it, and
+  so does the Shelley that answers a comment thread, which sees nothing of
+  this conversation. Write down:
+  - what the page is for, and for whom;
+  - the key context: sources, data, and where they came from;
+  - the decisions made, and why;
+  - how to work on it: which files, how to rebuild, what to check;
+  - what is out of scope.
+  The brief is never the page readers open. `publish` warns when it is
+  missing.
 
 For work that takes a while, give people something to open at once:
 
