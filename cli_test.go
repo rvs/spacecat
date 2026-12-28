@@ -583,3 +583,41 @@ func TestCLIClone(t *testing.T) {
 	has(t, s.fails("clone", "nope", filepath.Join(t.TempDir(), "x")), "git clone", "not found")
 	has(t, s.fails("clone"), "usage: spacecat clone PAGE [DIR]")
 }
+
+// `publish -thread N` makes the version the thread's answer, and the
+// history says whose request it was.
+func TestCLIPublishForAThread(t *testing.T) {
+	s := newSock(t)
+	f := s.file("plan.html", goodPage)
+	s.ok("publish", f)
+	s.ask("plan", "@shelley shorter")
+	os.WriteFile(f, []byte(strings.Replace(goodPage, "Ship it.", "Ship.", 1)), 0o644)
+	has(t, s.ok("publish", f, "-to", "plan", "-thread", "1", "-m", "Shorter"), "Published version 2")
+	has(t, s.ok("versions", "plan"), "Shorter (thread 1, asked by @"+s.me+")")
+	has(t, s.fails("publish", f, "-to", "plan", "-thread", "7"), "no thread 7")
+}
+
+// `spacecat clone -thread N` is the clone a thread's conversation works
+// in: its commits carry the thread's trailers, so pushing answers it.
+func TestCLICloneForAThread(t *testing.T) {
+	s := newSock(t)
+	ts := httptest.NewServer(s.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: s.me}, nil }))
+	defer ts.Close()
+	s.srv.BaseURL = func() string { return ts.URL }
+	t.Setenv("SHELLEY_CONVERSATION_ID", "cO")
+	s.ok("publish", s.file("plan.html", goodPage))
+	s.ask("plan", "@shelley shorter")
+	has(t, s.fails("clone", "-thread", "7", "plan", filepath.Join(t.TempDir(), "x")), "no thread 7")
+
+	dir := filepath.Join(t.TempDir(), "t1")
+	s.ok("clone", "-thread", "1", "plan", dir)
+	s.call(s.me, "POST", "/api/a/"+s.me+"/plan/comments/1/conversation", map[string]string{"conversation_id": "cT"}, nil)
+	t.Setenv("SHELLEY_CONVERSATION_ID", "cT") // as in the thread's conversation
+	os.WriteFile(filepath.Join(dir, "plan.html"), []byte(strings.Replace(goodPage, "Ship it.", "Ship.", 1)), 0o644)
+	for _, args := range [][]string{{"commit", "--quiet", "-am", "Shorter"}, {"push", "--quiet"}} {
+		if out, err := gitIn(dir, args...); err != nil {
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
+		}
+	}
+	has(t, s.ok("versions", "plan"), "Shorter (thread 1, asked by @"+s.me+")")
+}
