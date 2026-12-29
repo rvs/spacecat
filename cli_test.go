@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -122,6 +123,21 @@ func TestSocketIdentity(t *testing.T) {
 	json.NewDecoder(res.Body).Decode(&me)
 	if me.Name != s.me || !me.Agent {
 		t.Fatalf("caller is %+v, want agent %s", me, s.me)
+	}
+	// Basic auth is checked against the same: another name is refused, and
+	// one's own name may say which host is calling.
+	req.SetBasicAuth("root", "t")
+	if res, err := hc.Do(req); err != nil || res.StatusCode != 401 {
+		t.Fatalf("as root: %v %v", err, res)
+	}
+	req.SetBasicAuth(s.me+"@box.example", "t")
+	res, err = hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var host struct{ Name, Host string }
+	if json.NewDecoder(res.Body).Decode(&host); host.Name != s.me || host.Host != "box.example" {
+		t.Fatalf("with a host: %+v", host)
 	}
 }
 
@@ -523,4 +539,40 @@ func TestCLICheck(t *testing.T) {
 		t.Fatal("a broken page passed:\n" + out)
 	}
 	has(t, out, "undefinedFunction", "scrolls sideways", `#nowhere`, "gone.png", "under 12 px", `needs a <table>`, "20 rows")
+}
+
+// `spacecat clone` is git clone of the page from the browsers' door, and
+// any page reference the other commands take will do. Given a page's
+// address, it clones from where that address points.
+func TestCLIClone(t *testing.T) {
+	s := newSock(t)
+	ts := httptest.NewServer(s.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: s.me}, nil }))
+	defer ts.Close()
+	f := s.file("plan.html", goodPage)
+	s.ok("publish", f)
+	os.WriteFile(f, []byte(strings.Replace(goodPage, "Ship it.", "Ship it twice.", 1)), 0o644)
+	s.ok("publish", f, "-m", "Twice")
+
+	dir := filepath.Join(t.TempDir(), "here")
+	s.ok("clone", ts.URL+"/@"+s.me+"/plan", dir)
+	if out, err := gitIn(dir, "log", "--format=%s"); err != nil || out != "Twice\nPublished\n" {
+		t.Fatalf("log: %v\n%s", err, out)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "plan.html")); !strings.Contains(string(data), "Ship it twice.") {
+		t.Fatalf("plan.html: %s", data)
+	}
+	// In the clone, committing and pushing publishes: the clone commits as
+	// the user, with the trailer that marks their Shelley's versions.
+	os.WriteFile(filepath.Join(dir, "plan.html"), []byte(strings.Replace(goodPage, "Ship it.", "Ship it thrice.", 1)), 0o644)
+	for _, args := range [][]string{{"commit", "--quiet", "-am", "Thrice"}, {"push", "--quiet"}} {
+		if out, err := gitIn(dir, args...); err != nil {
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
+		}
+	}
+	has(t, s.ok("versions", "plan"), "v3\t", "@"+s.me+" (Shelley)\tThrice")
+	has(t, s.ok("read", "plan"), "Ship it thrice.")
+
+	s.srv.BaseURL = func() string { return ts.URL }
+	has(t, s.fails("clone", "nope", filepath.Join(t.TempDir(), "x")), "git clone", "not found")
+	has(t, s.fails("clone"), "usage: spacecat clone PAGE [DIR]")
 }

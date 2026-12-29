@@ -3,7 +3,9 @@ package spacecat
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -940,3 +942,289 @@ func TestPageCarriesItsOwnFiles(t *testing.T) {
 		t.Errorf("markdown still loads scripts:\n%.300s", md)
 	}
 }
+
+// gitIn runs git in dir with no configuration of the user's, and returns
+// what it printed and whether it worked.
+func gitIn(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// basic is the Authorization header of HTTP Basic auth.
+func basic(user, token string) map[string]string {
+	return map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))}
+}
+
+// A caller may say who it is with HTTP Basic auth, user or user@host, on
+// any door. For now the token is not checked: the name must be the one the
+// door itself tells (the socket's UNIX user, the tailnet login or the user
+// it is linked to), and the host is only passed along.
+func TestBasicAuth(t *testing.T) {
+	w := newWorld(t)
+	ann := Viewer{Name: "ann", Login: "ann@corp.example"}
+	type me struct {
+		Name, Host string
+		Agent      bool
+	}
+	for _, c := range []struct {
+		user string
+		want me
+	}{
+		{"ann", me{"ann", "", true}},
+		{"ann@shelley-1.example", me{"ann", "shelley-1.example", true}},
+		{"ann@corp.example", me{"ann", "", true}},
+	} {
+		var got me
+		if res := w.do(ann, true, basic(c.user, "anything"), "GET", "/api/me", nil, &got); res.StatusCode != 200 || got != c.want {
+			t.Errorf("%s: %d %+v, want %+v", c.user, res.StatusCode, got, c.want)
+		}
+	}
+	// Without it a browser is the person the door says, and is not asked.
+	var got me
+	if res := w.do(ann, true, map[string]string{"Sec-Fetch-Site": "same-origin"}, "GET", "/api/me", nil, &got); res.StatusCode != 200 || got != (me{"ann", "", false}) || res.Header.Get("WWW-Authenticate") != "" {
+		t.Errorf("no auth: %d %+v %q", res.StatusCode, got, res.Header.Get("WWW-Authenticate"))
+	}
+	// A name the door cannot vouch for is refused, and asked again.
+	for _, user := range []string{"bob", "bob@shelley-1.example", "ann.x"} {
+		res := w.do(ann, true, basic(user, "t"), "GET", "/api/me", nil, nil)
+		if res.StatusCode != 401 || !strings.HasPrefix(res.Header.Get("WWW-Authenticate"), "Basic ") {
+			t.Errorf("%s: %d %q", user, res.StatusCode, res.Header.Get("WWW-Authenticate"))
+		}
+	}
+	// Only Basic auth makes a program of a caller with no Sec-Fetch-Site.
+	if res := w.do(ann, true, map[string]string{"Authorization": "Bearer t"}, "GET", "/api/me", nil, nil); res.StatusCode != 403 {
+		t.Errorf("bearer: %d", res.StatusCode)
+	}
+	// A cross-site request is still refused, Basic auth or not.
+	if res := w.do(ann, true, map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": basic("ann", "t")["Authorization"]}, "GET", "/api/me", nil, nil); res.StatusCode != 403 {
+		t.Errorf("cross-site: %d", res.StatusCode)
+	}
+}
+
+// Any git client clones and fetches a page's whole history from the
+// browsers' door: one commit per version, nothing else, and no push. The
+// caller must say who it is with Basic auth, which git does when asked.
+// Access is out of scope for now, so a restricted page is open to anyone.
+func TestGitClone(t *testing.T) {
+	w := newWorld(t)
+	ts := httptest.NewServer(w.srv.Handler(true, func(*http.Request) (Viewer, error) {
+		return Viewer{Name: "carol"}, nil
+	}))
+	defer ts.Close()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := gitIn(dir, args...)
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return out
+	}
+
+	w.publish("ann", publishRequest{Slug: "doc", Title: "Doc", Message: "first", Files: onePage("<p>one</p>")})
+	w.do(Viewer{Name: "ann"}, false, nil, "POST", "/api/artifacts", publishRequest{Slug: "doc", Message: "second", Files: onePage("<p>two</p>")}, nil)
+	w.call("ann", "POST", "/api/artifacts", publishRequest{Slug: "doc", Draft: true, Files: onePage("<p>draft</p>")}, nil)
+
+	tmp := t.TempDir()
+	if out, err := gitIn(tmp, "clone", ts.URL+"/git/@ann/doc.git"); err == nil || !strings.Contains(out, "Username") {
+		t.Fatalf("anonymous clone: %v\n%s", err, out)
+	}
+	host := strings.TrimPrefix(ts.URL, "http://")
+	if out, err := gitIn(tmp, "clone", "http://bob:t@"+host+"/git/@ann/doc.git"); err == nil || !strings.Contains(out, "Authentication failed") {
+		t.Fatalf("clone as someone else: %v\n%s", err, out)
+	}
+	// Who may read the page may clone it; to anyone else it does not exist.
+	url := "http://carol@" + host + "/git/@ann/doc.git"
+	if out, err := gitIn(tmp, "clone", url, "doc"); err == nil || !strings.Contains(out, "remote: No such page") {
+		t.Fatalf("clone by a stranger: %v\n%s", err, out)
+	}
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "carol", "role": "view"}, nil)
+	git(tmp, "clone", "--quiet", url, "doc")
+	dir := filepath.Join(tmp, "doc")
+	if got := git(dir, "log", "--reverse", "--format=%an|%s|%(trailers:key=Via,valueonly)"); got != "ann|first|Shelley\n\nann|second|\n" {
+		t.Fatalf("history:\n%q", got)
+	}
+	if got := git(dir, "show", "HEAD~1:index.html") + git(dir, "show", "HEAD:index.html"); got != "<p>one</p><p>two</p>" {
+		t.Fatalf("contents: %q", got)
+	}
+	if got := git(dir, "show", "HEAD:.share.json"); !strings.Contains(got, `"title": "Doc"`) {
+		t.Fatalf(".share.json: %s", got)
+	}
+	// The draft is not a version, and is not served.
+	if got := git(dir, "ls-remote", "origin"); strings.Count(got, "\n") != 2 || !strings.Contains(got, "\tHEAD\n") || !strings.Contains(got, "\trefs/heads/main\n") {
+		t.Fatalf("refs:\n%s", got)
+	}
+
+	w.do(Viewer{Name: "ann"}, false, nil, "POST", "/api/a/ann/doc/draft/publish", nil, nil)
+	git(dir, "fetch", "--quiet")
+	if got := git(dir, "show", "origin/main:index.html"); got != "<p>draft</p>" {
+		t.Fatalf("after fetch: %q", got)
+	}
+
+	// Large requests come gzipped, as git sends them.
+	head := strings.Fields(git(dir, "rev-parse", "origin/main"))[0]
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	fmt.Fprintf(zw, "0032want %s\n00000009done\n", head)
+	zw.Close()
+	req, _ := http.NewRequest("POST", url+"/git-upload-pack", &gz)
+	req.SetBasicAuth("carol", "")
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
+		t.Fatalf("gzip: %v %v", err, res)
+	} else if body, _ := io.ReadAll(res.Body); !bytes.HasPrefix(body, []byte("0008NAK\nPACK")) {
+		t.Fatalf("gzip: %.40q", body)
+	}
+
+	// Viewing is not editing.
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<p>mine</p>"), 0o644)
+	git(dir, "-c", "user.name=carol", "-c", "user.email=c@c", "commit", "--quiet", "-am", "mine")
+	if out, err := gitIn(dir, "push", "origin", "HEAD:main"); err == nil || !strings.Contains(out, "remote: You can view") {
+		t.Fatalf("push by a viewer:\n%s", out)
+	}
+	var vs []versionJSON
+	if w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs); len(vs) != 3 {
+		t.Fatalf("%d versions after a push", len(vs))
+	}
+
+	if out, err := gitIn(tmp, "clone", "http://carol@"+host+"/git/@ann/nope.git"); err == nil || !strings.Contains(out, "not found") {
+		t.Fatalf("unknown page: %v\n%s", err, out)
+	}
+	w.call("ann", "DELETE", "/api/a/ann/doc/grants/carol", nil, nil)
+	if out, err := gitIn(dir, "fetch"); err == nil || !strings.Contains(out, "remote: No such page") {
+		t.Fatalf("fetch after the grant went: %v\n%s", err, out)
+	}
+	for _, path := range []string{"/git/@ann/nope.git/info/refs?service=git-upload-pack", "/git/@ann/doc/info/refs?service=git-upload-pack", "/git/@ann/doc.git/info/refs?service=git-upload-pack"} {
+		if res := w.do(Viewer{Name: "bob"}, true, basic("bob", ""), "GET", path, nil, nil); res.StatusCode != 404 {
+			t.Fatalf("%s: %v", path, res.StatusCode)
+		}
+	}
+	// A shared page, running in the reader's browser, reaches none of it.
+	if res := w.do(Viewer{Name: "bob"}, true, map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": basic("bob", "")["Authorization"]}, "GET", "/git/@ann/doc.git/info/refs?service=git-upload-pack", nil, nil); res.StatusCode != 403 {
+		t.Fatalf("cross-site: %d", res.StatusCode)
+	}
+}
+
+// An editor publishes by pushing one commit on top of the newest version to
+// main: it is the next version, as if published. The service decides what
+// a version may be, and says why it refuses one in git's own report.
+func TestGitPush(t *testing.T) {
+	w := newWorld(t)
+	door := func(name string) string {
+		ts := httptest.NewServer(w.srv.Handler(true, func(*http.Request) (Viewer, error) { return Viewer{Name: name}, nil }))
+		t.Cleanup(ts.Close)
+		return "http://" + name + "@" + strings.TrimPrefix(ts.URL, "http://") + "/git/@ann/doc.git"
+	}
+	run := func(dir string, args ...string) (string, error) {
+		return gitIn(dir, append([]string{"-c", "user.name=" + filepath.Base(dir), "-c", "user.email=x@x"}, args...)...)
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := run(dir, args...)
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return out
+	}
+	refused := func(dir string, why string) {
+		t.Helper()
+		out, err := run(dir, "push", "origin", "HEAD:main")
+		if err == nil || !strings.Contains(out, why) {
+			t.Fatalf("push: %v, want %q:\n%s", err, why, out)
+		}
+		git(dir, "reset", "--quiet", "--hard", "origin/main")
+	}
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(dir, msg string) {
+		git(dir, "add", "-A")
+		git(dir, "commit", "--quiet", "-m", msg+"\n\nVia: Shelley")
+	}
+	versions := func() []versionJSON {
+		var vs []versionJSON
+		w.call("ann", "GET", "/api/a/ann/doc/versions", nil, &vs)
+		return vs
+	}
+
+	w.publish("ann", publishRequest{Slug: "doc", Title: "Doc", Files: onePage("<p>one</p>")})
+	tmp := t.TempDir()
+	ann, bob := filepath.Join(tmp, "ann"), filepath.Join(tmp, "bob")
+	git(tmp, "clone", "--quiet", door("ann"), ann)
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "bob", "role": "view"}, nil)
+	git(tmp, "clone", "--quiet", door("bob"), bob)
+
+	write(ann, "index.html", "<p>two</p>")
+	write(ann, ".share.json", `{"title": "Doc two", "description": "The second."}`)
+	commit(ann, "Second")
+	out := git(ann, "push", "origin", "HEAD:main")
+	has(t, out, "remote: Published version 2 of “Doc two”")
+	vs := versions()
+	if len(vs) != 2 || vs[0].Message != "Second" || vs[0].Author != "ann" || !vs[0].Agent {
+		t.Fatalf("versions: %+v", vs)
+	}
+	var page artifactJSON
+	var raw json.RawMessage
+	w.call("ann", "GET", "/api/a/ann/doc", nil, &raw)
+	json.Unmarshal(raw, &page)
+	if page.Title != "Doc two" || page.Description != "The second." || page.Version != 2 {
+		t.Fatalf("page: %+v", page)
+	}
+
+	// Pushing needs edit access, and then the newest version.
+	write(bob, "index.html", "<p>bob</p>")
+	commit(bob, "Bob's")
+	refused(bob, "remote: You can view @ann/doc")
+	w.call("ann", "PUT", "/api/a/ann/doc/grants", map[string]string{"principal": "bob", "role": "edit"}, nil)
+	write(bob, "notes.md", "# Notes")
+	commit(bob, "Notes")
+	write(ann, "index.html", "<p>three</p>")
+	commit(ann, "Third")
+	git(ann, "push", "--quiet", "origin", "HEAD:main")
+	refused(bob, "fetch first")
+	write(bob, "notes.md", "# Notes")
+	commit(bob, "Notes")
+	git(bob, "pull", "--quiet", "--rebase")
+	has(t, git(bob, "push", "origin", "HEAD:main"), "Published version 4")
+	if vs := versions(); len(vs) != 4 || vs[0].Author != "bob" || len(vs[0].Files) != 2 {
+		t.Fatalf("versions: %+v", vs)
+	}
+
+	// What a version may be.
+	git(ann, "pull", "--quiet")
+	write(ann, "a.md", "a")
+	git(ann, "add", "a.md")
+	commit(ann, "One")
+	write(ann, "a.md", "b")
+	commit(ann, "Two")
+	refused(ann, "one commit")
+	git(ann, "commit", "--quiet", "--allow-empty", "-m", "Empty\n\nVia: Shelley")
+	refused(ann, "Nothing changed")
+	write(ann, "a.md", "c")
+	git(ann, "add", "a.md")
+	git(ann, "commit", "--quiet", "-m", "No trailer")
+	refused(ann, "Via: Shelley")
+	write(ann, "a.md", "e")
+	git(ann, "add", "a.md")
+	git(ann, "-c", "user.name=eve", "commit", "--quiet", "-m", "Eve\n\nVia: Shelley")
+	refused(ann, "author")
+	git(ann, "rm", "--quiet", ".share.json")
+	commit(ann, "No meta")
+	refused(ann, ".share.json")
+	write(ann, "a.md", "d")
+	git(ann, "add", "a.md")
+	commit(ann, "Elsewhere")
+	if out, err := run(ann, "push", "origin", "HEAD:refs/heads/other"); err == nil || !strings.Contains(out, "only main") {
+		t.Fatalf("push to another branch: %v\n%s", err, out)
+	}
+	if vs := versions(); len(vs) != 4 {
+		t.Fatalf("%d versions after refusals", len(vs))
+	}
+}
+

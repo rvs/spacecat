@@ -1,6 +1,7 @@
 package spacecat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -37,6 +39,8 @@ PAGE is a slug of yours, @owner/slug, or the page's address.
   list                        pages of yours and pages shared with you
   read PAGE [-o DIR] [-version N]   print the page's source, or save its files
   versions PAGE
+  clone PAGE [DIR]            git clone of the page, one commit per version; in it,
+                              commit and git push to publish the next version
   restore PAGE N              publish version N again as the newest
   grant PAGE USER [view|edit] let a user of this machine (or a tailnet login) in
   revoke PAGE USER
@@ -105,6 +109,12 @@ type flagError struct{ error }
 
 // page turns what the user typed into the API path of an artifact.
 func page(ref, me string) (string, error) {
+	owner, slug, err := pageRef(ref, me)
+	return "/api/a/" + url.PathEscape(owner) + "/" + url.PathEscape(slug), err
+}
+
+// pageRef turns what the user typed into a page's owner and slug.
+func pageRef(ref, me string) (owner, slug string, err error) {
 	if u, err := url.Parse(ref); err == nil && u.Scheme != "" {
 		ref = strings.TrimPrefix(u.Path, "/")
 	}
@@ -114,9 +124,9 @@ func page(ref, me string) (string, error) {
 	}
 	owner = strings.TrimPrefix(owner, "@")
 	if owner == "" || slug == "" || strings.Contains(slug, "/") {
-		return "", fmt.Errorf("%q is not a page: use a slug, @owner/slug or the page's address", ref)
+		return "", "", fmt.Errorf("%q is not a page: use a slug, @owner/slug or the page's address", ref)
 	}
-	return "/api/a/" + url.PathEscape(owner) + "/" + url.PathEscape(slug), nil
+	return owner, slug, nil
 }
 
 var (
@@ -148,6 +158,7 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 	var me struct {
 		Name    string `json:"name"`
 		BaseURL string `json:"base_url"`
+		GitBase string `json:"git_base"`
 		// Delivers: the user's Shelley brings comments to conversations itself.
 		Delivers bool `json:"delivers"`
 	}
@@ -184,7 +195,7 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 
 	switch cmd {
 	case "whoami":
-		fmt.Fprintf(stdout, "@%s\nbrowsers: %s\n", me.Name, me.BaseURL)
+		fmt.Fprintf(stdout, "@%s\nbrowsers: %s\ngit: %s\n", me.Name, me.BaseURL, me.GitBase)
 		return nil
 
 	case "link":
@@ -423,6 +434,54 @@ func runCLI(ctx context.Context, c *client.Client, cmd string, args []string, st
 			fmt.Fprintln(stdout, dst)
 		}
 		fmt.Fprintf(stderr, "version %d by @%s\n", v.Number, v.Author)
+		return nil
+
+	case "clone":
+		pos := parse()
+		if len(pos) != 1 && len(pos) != 2 {
+			return need(pos, 1, "PAGE [DIR]")
+		}
+		owner, slug, err := pageRef(pos[0], me.Name)
+		if err != nil {
+			return err
+		}
+		base := me.GitBase
+		if a, err := url.Parse(pos[0]); err == nil && a.Scheme != "" {
+			base = a.Scheme + "://" + a.Host
+		}
+		// The service asks git who it is; the URL's user is the answer.
+		u, err := url.Parse(client.GitURL(base, owner, slug))
+		if err != nil {
+			return err
+		}
+		u.User = url.User(me.Name)
+		dir := slug
+		if len(pos) == 2 {
+			dir = pos[1]
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		// A push publishes the commit as a version by this user's Shelley:
+		// it must be theirs and carry the trailer that says so.
+		for _, args := range [][]string{
+			{"clone", u.String(), dir},
+			{"-C", dir, "config", "user.name", me.Name},
+			{"-C", dir, "config", "user.email", me.Name + "@" + host},
+		} {
+			cmd := exec.CommandContext(ctx, "git", args...)
+			var errb bytes.Buffer
+			cmd.Stdout, cmd.Stderr = stdout, io.MultiWriter(stderr, &errb)
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+			}
+		}
+		hook := "#!/bin/sh\n# Marks commits as made by Shelley, as the share service wants of them.\nexec git interpret-trailers --in-place --if-exists doNothing --trailer \"" + strings.TrimSpace(viaShelley) + "\" \"$1\"\n"
+		if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", "commit-msg"), []byte(hook), 0o755); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Cloned @%s/%s into %s. Commit one change, then git push: it publishes the next version.\n", owner, slug, dir)
 		return nil
 
 	case "versions":
